@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Itinerary } from "../lib/types";
-import { Plane, Bed, TrainFront, Car, Utensils, Bus, MapPin, Map as MapIcon, History, SquareParking } from "lucide-react";
+import { Plane, Bed, TrainFront, Car, Utensils, Bus, MapPin, Map as MapIcon, History, SquareParking, ChevronDown, ChevronUp } from "lucide-react";
 
 const getTypeIcon = (type: string) => {
   const props = { className: "w-3 h-3" };
@@ -328,8 +328,10 @@ export function ItineraryTimeline({
   onHistory?: (item: Itinerary) => void;
   showCost?: boolean;
 }) {
-  const entries = buildEntries(items);
+  const activeEntries = buildEntries(items.filter((i) => i.status !== "Cancelled"));
+  const cancelledEntries = buildEntries(items.filter((i) => i.status === "Cancelled"));
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showCancelled, setShowCancelled] = useState(false);
 
   const copyConfirmation = (key: string, value: string) => {
     navigator.clipboard.writeText(value);
@@ -337,7 +339,7 @@ export function ItineraryTimeline({
     setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 2000);
   };
 
-  if (!entries.length) {
+  if (!activeEntries.length && !cancelledEntries.length) {
     return (
       <p className="py-8 text-center text-sm text-gray-400">
         No itinerary items yet.
@@ -345,11 +347,9 @@ export function ItineraryTimeline({
     );
   }
 
-  const dayGroups = groupByDay(entries);
-
-  return (
+  const renderDayGroups = (entries: TimelineEntry[]) => (
     <div className="space-y-6">
-      {dayGroups.map((group) => (
+      {groupByDay(entries).map((group) => (
         <div key={group.date}>
           <h3 className="mb-3 text-sm font-semibold text-gray-500 uppercase tracking-wide">
             {group.date}
@@ -513,6 +513,35 @@ export function ItineraryTimeline({
           </div>
         </div>
       ))}
+    </div>
+  );
+
+  return (
+    <div>
+      {activeEntries.length ? (
+        renderDayGroups(activeEntries)
+      ) : (
+        <p className="py-8 text-center text-sm text-gray-400">
+          No active itinerary items.
+        </p>
+      )}
+
+      {cancelledEntries.length > 0 && (
+        <div className="mt-8 border-t border-gray-200 pt-4">
+          <button
+            type="button"
+            onClick={() => setShowCancelled((v) => !v)}
+            aria-expanded={showCancelled}
+            className="flex items-center gap-1 text-sm font-semibold uppercase tracking-wide text-gray-500 hover:text-gray-700"
+          >
+            Cancelled ({new Set(cancelledEntries.map((e) => e.item.id)).size})
+            {showCancelled ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+          {showCancelled && (
+            <div className="mt-4 opacity-75">{renderDayGroups(cancelledEntries)}</div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
