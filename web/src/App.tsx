@@ -7,25 +7,34 @@ import { Account } from "./pages/Account";
 import { AcceptInvite } from "./pages/AcceptInvite";
 import { DevLogin } from "./pages/DevLogin";
 import { Footer } from "./components/Footer";
+import { OfflineScreen, SignInScreen } from "./components/ConnectionScreens";
+import { useConnection } from "./lib/offline/connection";
+
+function NoUser() {
+  const conn = useConnection();
+  if (conn === "offline") return <OfflineScreen />;
+  if (conn === "signin_needed") return <SignInScreen />;
+  return <p className="py-20 text-center text-gray-400">Authenticating...</p>;
+}
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) return <p className="py-20 text-center text-gray-400">Loading...</p>;
-  if (!user) return <p className="py-20 text-center text-gray-400">Authenticating...</p>;
+  if (!user) return <NoUser />;
   return <>{children}</>;
 }
 
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) return <p className="py-20 text-center text-gray-400">Loading...</p>;
-  if (!user) return <p className="py-20 text-center text-gray-400">Authenticating...</p>;
+  if (!user) return <NoUser />;
   if (user.role !== "admin") return <Navigate to="/" replace />;
   return <>{children}</>;
 }
 
 function DevLoginGate({ children }: { children: React.ReactNode }) {
   const { devLoginPending, devLoginError, devLogin } = useAuth();
-  if (devLoginPending) return <DevLogin onLogin={devLogin} error={devLoginError} />;
+  if (import.meta.env.DEV && devLoginPending) return <DevLogin onLogin={devLogin} error={devLoginError} />;
   return <>{children}</>;
 }
 

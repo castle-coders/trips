@@ -282,9 +282,15 @@ It runs in a browser tab and in the installed app alike (FDD 6.2). `__SW_ENABLED
 - `web/public/_headers`:
 
 ```
+/*
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'
+
 /sw.js
   Cache-Control: no-cache
 ```
+
+  *Amended 2026-11-28 (PWA swarm, Gate 1).* The `/*` rule was added: the app's files are public, so without it any site could frame the app. It applies to Pages' static responses only. The Access login is a top-level navigation and is not affected. No wider policy (`script-src`) is set here.
 
 - `.github/workflows/deploy-web.yml` is unchanged.
 
@@ -340,6 +346,14 @@ export function isConnectionChange(e: unknown): boolean;
 Messages for the existing cases are unchanged, so every page that prints `err.message` behaves as before. `ApiError` extends `Error`, so existing `catch` blocks still work.
 
 A failed write never moves the app to `offline`. The form shows the error (FDD 5.4), and the next read or probe decides the state. An Access redirect on a write does move the app to `signin_needed`, because it is a definite answer about the session.
+
+*Amended 2026-11-28 (PWA swarm, Phase 1).* Three cases the table did not have, as built:
+
+- The read timeout covers the body too. A read whose `2xx` body stalls past 5 seconds throws `timeout`.
+- A `2xx` body that fails to read: a `SyntaxError` (the server answered, not with JSON) is rethrown as before and reports `answer`. Any other failure (the stream dropped) is treated as the "Rejects" row.
+- A caller's own `init.signal` is honoured. When the caller aborts, the original rejection is rethrown and nothing is reported. No call site passes one today.
+
+`isConnectionChange(e)` is true for a write's network failure or `5xx`, which report nothing. Pages decide on `useConnection()`, not on that helper, for write errors.
 
 `api.ts` imports `reportOutcome` from `offline/connection.ts`. `connection.ts` imports nothing from `api.ts`, so there is no cycle.
 
@@ -649,7 +663,7 @@ The check exists because `/cdn-cgi/access/logout` is not handled by the worker. 
 | `logout_redirect` | unchanged | unchanged | `window.location.href = CF_LOGOUT_URL` |
 
 - The context gains `status: "loading" | "ready" | "no_access" | "signed_out" | "error"`. `AuthUser` already has the shape of `Identity`.
-- The context gains `signIn(): Promise<void>` for the "Sign in" buttons. It runs `fetchMe("manual")` and, only if the connection state is `signin_needed` afterwards, calls `signIn()` from `lib/signIn.ts`. The extra check matters in the installed app: `/api/auth/login` is not handled by the worker, so going there without a connection would leave the window on a browser error page.
+- (From Gate 1 `SignInScreen` already does this check itself with `refreshUser()` and `getConnectionState()`. The `auth` target moves it into the context.) The context gains `signIn(): Promise<void>` for the "Sign in" buttons. It runs `fetchMe("manual")` and, only if the connection state is `signin_needed` afterwards, calls `signIn()` from `lib/signIn.ts`. The extra check matters in the installed app: `/api/auth/login` is not handled by the worker, so going there without a connection would leave the window on a browser error page.
 - `fetchMe` is single-flight: a call made while one is running returns the running promise. `refreshUser` stays an alias of it. Retry, the probe and the Account page all use it. The mount effect passes `"start"`. Everything that exists today passes nothing, which is `"manual"`.
 - `confirmLink` sets a user with a different id (the accounts were merged). After `setUser(merged)` it calls `fetchMe()`, so the owner check runs for the new id.
 - **Dev mode.** The two existing `DEV_EMAIL_KEY` branches stay. Today any failed start in dev clears the dev email and shows the dev login with "is the API running" text. That stays for `no_access` and `error`, and for `offline` when `INSTALLED` is false. With `INSTALLED` true, `offline` follows the table above, so offline reading can be exercised locally (4.7).
@@ -853,7 +867,7 @@ One row per criterion in FDD 10. "Automated" rows run in `npm test`. "Manual" ro
 | 15 | Edit a trip and an item. Sign out. Run the account-link flow. | Manual |
 | 16 | `session.test.ts` | Automated |
 | 17 | `facade.test.ts`, `session.test.ts` | Automated |
-| 18 | Browser tab, airplane mode, reload. Can be done locally with the preview build. | Manual |
+| 18 | Browser tab, airplane mode, reload. Can be done locally with the production build under `vite preview` (not `build:offline-dev`, where a failed start shows the dev login). | Manual |
 | 19 | `session.test.ts` for the logic. On desktop Chrome with the app installed: sign out in a tab, then open the app offline. | Automated / manual |
 | 20 | Tab on Chrome and on iOS Safari. Dismiss, reload. Open the installed app. | Manual |
 | 21 | First launch of the installed app online, then Account, Offline section. | Manual |
@@ -876,7 +890,7 @@ The phases follow FDD 9.
 
 - Phase 2 can deploy alone. The app becomes installable, and without a connection it opens to the offline screen in place of a browser error page. Nothing is stored yet.
 - Phases 3 and 4 deploy together (FDD 9).
-- **Kill switch.** If the worker misbehaves in production, deploy with `selfDestroying: true` in the plugin options. The plugin then emits a worker that unregisters itself and deletes its caches. Browsers fetch `/sw.js` outside the worker's control, so every client picks it up on its next load.
+- **Kill switch.** If the worker misbehaves in production, deploy with `selfDestroying: true` in the plugin options. The plugin then emits a worker that unregisters itself and deletes its caches. Browsers fetch `/sw.js` outside the worker's control, so every client picks it up on its next load. The self-destroying worker reloads each window it controls once (`client.navigate`), so unsaved form input in an open window is lost: the one exception to "no page is reloaded". Never deploy a build with no `sw.js` at all: the SPA fallback would answer `/sw.js` with HTML and old workers would stay.
 - **README.** A section on installing the app, what works offline, and the operator notes from FDD 8.
 
 ## 15. Open Items

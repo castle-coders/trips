@@ -136,7 +136,7 @@ The hosting change is built before the offline PWA, so at this point the app has
 - `request()` in `api.ts` throws `ApiError` (`specs/PWA_TDD.md` 5) with kind `access_redirect` for an opaque redirect and kind `http` for a status, in place of the plain `Error`. The messages stay as they are, so no page changes. The other kinds and the outcome reporting arrive with the offline build.
 - `AuthProvider`: when `GET /auth/me` at start fails with `access_redirect`, it calls `signIn()`. A timestamp in `sessionStorage` allows one attempt in 5 minutes, so a login that is closed or fails leaves the page on its "Authenticating..." line and does not loop. A `401`, which means Access accepted a user the app does not know, never triggers it.
 
-  *Amended 2026-11-28 (PWA swarm, Gate 0).* A successful `GET /auth/me` clears the timestamp. Without that, signing out and returning within 5 minutes left the page on "Authenticating...".
+  *Amended 2026-11-28 (PWA swarm, Gate 0).* A successful `GET /auth/me` clears the timestamp. Without that, signing out and returning within 5 minutes left the page on "Authenticating...". From the installable shell on (PWA swarm, Gate 1) the timestamp is in `localStorage`, for the reason given in `specs/PWA_TDD.md` 10.4.
 
 The offline build then replaces the second point with `claimAutoSignIn` and the "Sign in" buttons (`specs/PWA_TDD.md` 10.2, 10.4).
 
