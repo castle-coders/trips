@@ -14,6 +14,7 @@ Branch tips at gates:
 |---|---|---|
 | 0 | `claude/pwa-hosting` | `baf6009` |
 | 1 | `claude/pwa-shell` | `0790ab5` |
+| A | `claude/pwa-shell`, moved onto `main` at `d75a9e8` after PRs #44 and #45 | see `git log` (the commit that adds this row) |
 
 Deferred findings (below the fix threshold, handed to both reviewers in Phase 4):
 
@@ -75,3 +76,5 @@ Deferred findings (below the fix threshold, handed to both reviewers in Phase 4)
 | A | user | Checkpoint A | PR #44 merged (`88b7e8d`), both deploys succeeded, Access narrowed to `<host>/api/*`. Reported: login lands on `https://<host>/api/*` with a 404 | |
 | A | orchestrator | fix | Checked live: `/` is public (200); `/api/auth/me` and `/api/auth/login` answer 302 to Access with `redirect_url` kept, so the app's own sign-in returns correctly. The 404 is Access falling back to the application's domain as written when it has no return page. Fix on `claude/pwa-login-landing`: the Worker answers `GET /api/*` with 302 to `/`; 10 tests added; API 39 files / 1134 pass, both tsc checks clean; DS TDD 4.1 amended | Not reproduced with a signed-in session (none available here). Which step led there (sign-out then login, or another) is to be confirmed by the user |
 | A | orchestrator | fix, sign-out | Sign-out now passes `returnTo=<origin>/` to the Access logout. Probed live without a session: `returnTo` to the app's root answers 302 to it, to another site answers 400 "Invalid redirect URL". `web` builds, lint 3 baseline errors | Not run with a signed-in session: that Access clears the session before it redirects, and that the login after sign-out asks for credentials. For the user after deploy. On `claude/pwa-shell` the return can land on the "Signed out" screen; `endSession` in Phase 2 (TDD 10.1, 10.3) must keep the `returnTo` |
+| A | user | Checkpoint A | Done: PR #45 merged (`d75a9e8`) | |
+| A | orchestrator | rebase | `claude/pwa-shell` moved with `git rebase --onto origin/main baf6009`. One conflict, in this log, both sides kept. `auth.tsx` merged cleanly: sign-out keeps `returnTo`, the guard stays in `localStorage`. After `npm ci`: web build OK (16 precache entries), 197 tests, test type check clean, lint 3 baseline errors; API 39 files / 1134 tests, tsc clean | |
