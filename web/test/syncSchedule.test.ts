@@ -13,6 +13,7 @@ import {
   isSyncStale,
   onVisible,
   shouldStartSync,
+  startPermission,
 } from "../src/lib/offline/syncSchedule";
 
 const NOW = Date.parse("2030-01-01T12:00:00Z");
@@ -353,5 +354,100 @@ describe("isRecovery", () => {
   it("is false, without throwing, when the clock moved back", () => {
     expect(() => isRecovery(NOW + 60_000, NOW)).not.toThrow();
     expect(isRecovery(NOW + 60_000, NOW)).toBe(false);
+  });
+});
+
+describe("startPermission", () => {
+  const at = (over: Partial<Parameters<typeof startPermission>[0]> = {}) =>
+    startPermission({ mismatchStreak: 0, incompleteStreak: 0, recoveryUsed: false, force: false, recovery: false, ...over });
+
+  it("below the cap any start is allowed and a recovery spends nothing", () => {
+    expect(at()).toEqual({ allowed: true, spendRecovery: false });
+    expect(at({ recovery: true, incompleteStreak: INCOMPLETE_LIMIT - 1 })).toEqual({ allowed: true, spendRecovery: false });
+    expect(at({ recovery: true, mismatchStreak: MISMATCH_LIMIT - 1 })).toEqual({ allowed: true, spendRecovery: false });
+  });
+
+  it.each([
+    ["incomplete", { incompleteStreak: INCOMPLETE_LIMIT }],
+    ["mismatch", { mismatchStreak: MISMATCH_LIMIT }],
+  ])("at the cap (%s): no plain start, one recovery, then none", (_n, cap) => {
+    expect(at(cap)).toEqual({ allowed: false, spendRecovery: false });
+    expect(at({ ...cap, recovery: true })).toEqual({ allowed: true, spendRecovery: true });
+    expect(at({ ...cap, recovery: true, recoveryUsed: true })).toEqual({ allowed: false, spendRecovery: false });
+  });
+
+  it("force is always allowed and spends nothing", () => {
+    for (const recoveryUsed of [false, true]) {
+      for (const recovery of [false, true]) {
+        expect(at({ force: true, incompleteStreak: 9, mismatchStreak: 9, recoveryUsed, recovery })).toEqual({
+          allowed: true,
+          spendRecovery: false,
+        });
+      }
+    }
+  });
+
+  it("only a complete sync resets recoveryUsed", () => {
+    const base = { mismatchStreak: 0, incompleteStreak: 2, recoveryUsed: true };
+    expect(afterSync({ result: { status: "ok", failed: 0 }, ...base }).recoveryUsed).toBe(false);
+    for (const result of [{ status: "ok", failed: 1 }, { status: "unreachable" }, { status: "error" }, { status: "signin" }]) {
+      expect(afterSync({ result, ...base }).recoveryUsed).toBe(true);
+    }
+  });
+});
+
+describe("30 minutes of a sync that always ends ok with failed 1", () => {
+  /** Carries the counters as OfflineProvider does: the gap, the recovery flag, the result. */
+  function simulate(minutes: number) {
+    let mismatchStreak = 0;
+    let incompleteStreak = 0;
+    let recoveryUsed = false;
+    let lastStartAt: number | null = null;
+    let starts = 0;
+    let t = 0;
+    const ask = (force: boolean, recovery: boolean) => {
+      const p = startPermission({ mismatchStreak, incompleteStreak, recoveryUsed, force, recovery });
+      if (!p.allowed) return;
+      const d = shouldStartSync({ lastStartAt, lastUserId: "u1", userId: "u1", now: t, force });
+      if (d.kind !== "start") return;
+      if (p.spendRecovery) recoveryUsed = true;
+      lastStartAt = t;
+      starts++;
+      if (force) {
+        mismatchStreak = 0;
+        incompleteStreak = 0;
+        recoveryUsed = false;
+      }
+      const a = afterSync({ result: { status: "ok", failed: 1 }, mismatchStreak, incompleteStreak, recoveryUsed });
+      mismatchStreak = a.mismatchStreak;
+      incompleteStreak = a.incompleteStreak;
+      recoveryUsed = a.recoveryUsed;
+    };
+    // The first start, then every 30 seconds the state is back to live as a recovery.
+    ask(false, false);
+    for (t = PROBE_INTERVAL_MS; t <= minutes * 60_000; t += PROBE_INTERVAL_MS) ask(false, true);
+    return {
+      starts: () => starts,
+      state: () => ({ mismatchStreak, incompleteStreak, recoveryUsed }),
+      later: (force: boolean, recovery: boolean) => {
+        t += PROBE_INTERVAL_MS;
+        ask(force, recovery);
+      },
+    };
+  }
+
+  it("starts at most 3 syncs", () => {
+    expect(simulate(30).starts()).toBeLessThanOrEqual(3);
+  });
+
+  it("one complete sync (Sync now) resets everything and automatic syncs run again", () => {
+    const sim = simulate(30);
+    const before = sim.starts();
+    sim.later(true, false);
+    expect(sim.starts()).toBe(before + 1);
+    // The forced sync ended ok with failed 1 in this walk; make the next one complete.
+    const done = afterSync({ result: { status: "ok", failed: 0 }, ...sim.state() });
+    expect(done).toMatchObject({ mismatchStreak: 0, incompleteStreak: 0, recoveryUsed: false });
+    expect(startPermission({ ...done, force: false, recovery: false })).toEqual({ allowed: true, spendRecovery: false });
   });
 });

@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useParams } from "react-router-dom";
-import { invitesApi, type InviteInfo } from "../lib/api";
+import { invitesApi, isConnectionChange, isUnreachable, type InviteInfo } from "../lib/api";
+import { NeedsConnection } from "../components/ConnectionScreens";
 
 export function AcceptInvite() {
   const { token } = useParams<{ token: string }>();
@@ -9,15 +10,25 @@ export function AcceptInvite() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [accepting, setAccepting] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  // The read failed on the connection: keep the Retry screen until a read succeeds or gets a real answer.
+  const [needsConnection, setNeedsConnection] = useState(false);
 
   useEffect(() => {
     if (!token) return;
     invitesApi
       .getInfo(token)
-      .then((data) => setInfo(data))
-      .catch((err) => setError(err.message))
+      .then((data) => {
+        setInfo(data);
+        setNeedsConnection(false);
+      })
+      .catch((err) => {
+        const lost = isConnectionChange(err) || isUnreachable(err);
+        setNeedsConnection(lost);
+        setError(lost ? "" : err.message);
+      })
       .finally(() => setLoading(false));
-  }, [token]);
+  }, [token, attempt]);
 
   const handleAccept = async () => {
     if (!token) return;
@@ -26,14 +37,27 @@ export function AcceptInvite() {
     try {
       await invitesApi.accept(token);
       window.location.href = "/";
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
       setAccepting(false);
     }
   };
 
   if (loading) {
     return <p className="py-20 text-center text-gray-400">Loading...</p>;
+  }
+
+  // Invite details cannot be read without a connection. A form already on screen stays.
+  if (!info && needsConnection) {
+    return (
+      <NeedsConnection
+        onRetry={async () => {
+          setError("");
+          setLoading(true);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
   }
 
   if (!info) {

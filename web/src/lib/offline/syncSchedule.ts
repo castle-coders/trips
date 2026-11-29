@@ -103,8 +103,8 @@ export function onVisible(input: {
 export const INCOMPLETE_LIMIT = 2;
 /**
  * How long the state must have been not `live` for a return to `live` to count as a real recovery
- * rather than the sync's own flip (which lasts one request). A recovery may start one sync even when
- * the cap is reached; that sync is counted, so the cap holds.
+ * rather than the sync's own flip (which lasts one request). At the cap a recovery may start ONE
+ * sync (`startPermission`); that sync is counted and the flag stays set until the counters reset.
  */
 export const RECOVERY_MIN_OFFLINE_MS = MIN_SYNC_GAP_MS;
 
@@ -113,6 +113,8 @@ export interface AfterSync {
   mismatchStreak: number;
   /** The new count of syncs in a row that were not complete. */
   incompleteStreak: number;
+  /** The new "the one recovery start at the cap is spent" flag. Only a complete sync clears it here. */
+  recoveryUsed: boolean;
   /** Run `refreshUser()` (a user who lost access is wiped by that session check). */
   refreshUser: boolean;
   /** Read the store again (after `refreshUser` when that is set). */
@@ -140,12 +142,14 @@ export function afterSync(input: {
   result: { status: string; failed?: number };
   mismatchStreak: number;
   incompleteStreak?: number;
+  recoveryUsed?: boolean;
 }): AfterSync {
   const { result, mismatchStreak } = input;
   const before = input.incompleteStreak ?? 0;
   const none: AfterSync = {
     mismatchStreak,
     incompleteStreak: before,
+    recoveryUsed: input.recoveryUsed ?? false,
     refreshUser: false,
     refreshStore: true,
     runAgain: false,
@@ -159,7 +163,14 @@ export function afterSync(input: {
   switch (result.status) {
     case "ok":
       if ((result.failed ?? 0) > 0) return { ...incomplete(), persist: true };
-      return { ...none, mismatchStreak: 0, incompleteStreak: 0, rerunAllowed: true, persist: true };
+      return {
+        ...none,
+        mismatchStreak: 0,
+        incompleteStreak: 0,
+        recoveryUsed: false,
+        rerunAllowed: true,
+        persist: true,
+      };
     case "owner_mismatch": {
       const streak = mismatchStreak + 1;
       const allowed = !isBlocked(streak, before);
@@ -182,6 +193,33 @@ export function afterSync(input: {
  */
 export function isBlocked(mismatchStreak: number, incompleteStreak = 0): boolean {
   return mismatchStreak >= MISMATCH_LIMIT || incompleteStreak >= INCOMPLETE_LIMIT;
+}
+
+export interface StartPermission {
+  allowed: boolean;
+  /** The start spends the one recovery start at the cap: the caller sets `recoveryUsed`. */
+  spendRecovery: boolean;
+}
+
+/**
+ * May an automatic start go ahead, given the counters? Below the cap every start is allowed and a
+ * recovery is an ordinary start. At the cap only `force` ("Sync now") and ONE recovery start are
+ * allowed; the recovery start sets `recoveryUsed`, and nothing more is allowed until the counters
+ * are reset (a complete sync, a foreground, a user change, "Sync now"). Without the flag every
+ * 30 second probe that returned to `live` was a recovery and the cap never held.
+ */
+export function startPermission(input: {
+  mismatchStreak: number;
+  incompleteStreak: number;
+  recoveryUsed: boolean;
+  force: boolean;
+  recovery: boolean;
+}): StartPermission {
+  if (input.force || !isBlocked(input.mismatchStreak, input.incompleteStreak)) {
+    return { allowed: true, spendRecovery: false };
+  }
+  if (input.recovery && !input.recoveryUsed) return { allowed: true, spendRecovery: true };
+  return { allowed: false, spendRecovery: false };
 }
 
 /**

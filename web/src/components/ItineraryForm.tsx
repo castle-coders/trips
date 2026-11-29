@@ -188,9 +188,11 @@ interface Props {
     notes?: string;
   }) => Promise<void>;
   onClose: () => void;
+  /** No connection: the fields keep their values and stay editable, but the submit button is off. */
+  disabled?: boolean;
 }
 
-export function ItineraryForm({ initial, participants: tripParticipants, onSave, onClose }: Props) {
+export function ItineraryForm({ initial, participants: tripParticipants, onSave, onClose, disabled = false }: Props) {
   const [type, setType] = useState<ItineraryType>(initial?.type || "Flight");
   const [status, setStatus] = useState<typeof STATUSES[number]>(initial?.status || "Pending");
   const [content, setContent] = useState<Record<string, string>>(
@@ -239,6 +241,7 @@ export function ItineraryForm({ initial, participants: tripParticipants, onSave,
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (disabled) return;
     setSaving(true);
     try {
       const payload: Record<string, unknown> = {};
@@ -673,6 +676,9 @@ export function ItineraryForm({ initial, participants: tripParticipants, onSave,
           </label>
         </div>
 
+        {disabled && (
+          <p className="mb-3 text-right text-sm text-gray-500">No connection. Your changes are kept.</p>
+        )}
         <div className="flex justify-end gap-3">
           <button
             type="button"
@@ -683,7 +689,7 @@ export function ItineraryForm({ initial, participants: tripParticipants, onSave,
           </button>
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || disabled}
             className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
           >
             {saving ? "Saving..." : initial ? "Update" : "Create"}

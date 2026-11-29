@@ -8,10 +8,10 @@ import { INSTALLED } from "./env";
 import {
   PROBE_INTERVAL_MS,
   afterSync,
-  isBlocked,
   isRecovery,
   onVisible,
   shouldStartSync,
+  startPermission,
 } from "./syncSchedule";
 import { OfflineContext } from "./offlineContext";
 import type { OfflineContextValue } from "./offlineContext";
@@ -56,6 +56,8 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   const mismatchStreakRef = useRef(0);
   /** Syncs in a row that were not complete. At the limit nothing reruns by itself (syncSchedule.ts). */
   const incompleteStreakRef = useRef(0);
+  /** The one recovery start at the cap is spent. Reset with the counters. */
+  const recoveryUsedRef = useRef(false);
   /** When the state left `live`, or null while it is live. Tells a recovery from the sync's own flip. */
   const offlineSinceRef = useRef<number | null>(null);
   const refreshSeqRef = useRef(0);
@@ -134,9 +136,11 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
             result,
             mismatchStreak: mismatchStreakRef.current,
             incompleteStreak: incompleteStreakRef.current,
+            recoveryUsed: recoveryUsedRef.current,
           });
           mismatchStreakRef.current = after.mismatchStreak;
           incompleteStreakRef.current = after.incompleteStreak;
+          recoveryUsedRef.current = after.recoveryUsed;
           if (after.refreshUser) {
             // The session check may wipe (a user who lost access) or change the user.
             await refreshUser();
@@ -168,14 +172,19 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
    * run-again flag; inside the gap it arms one timer for the time that remains. When the timer
    * fires the user and the state are read again, and the sync starts only if a user is set and the
    * state is `live`. `force` ("Sync now") skips the gap and the stops. `recovery` (the state came
-   * back to `live` after a real outage) skips the stops for this one start; the result is counted.
+   * back to `live` after a real outage) skips the stops for ONE start at the cap; the result is counted.
    */
   const request = useCallback(
     (force = false, recovery = false): Promise<void> => {
       if (!INSTALLED || endingRef.current || !aliveRef.current) return Promise.resolve();
-      if (!force && !recovery && isBlocked(mismatchStreakRef.current, incompleteStreakRef.current)) {
-        return Promise.resolve();
-      }
+      const permission = startPermission({
+        mismatchStreak: mismatchStreakRef.current,
+        incompleteStreak: incompleteStreakRef.current,
+        recoveryUsed: recoveryUsedRef.current,
+        force,
+        recovery,
+      });
+      if (!permission.allowed) return Promise.resolve();
       if (flightRef.current) {
         if (force) return flightRef.current;
         runAgainRef.current = true;
@@ -203,6 +212,8 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         return Promise.resolve();
       }
       clearTimer();
+      // The one recovery start at the cap is spent when the sync starts, not when it ends.
+      if (permission.spendRecovery) recoveryUsedRef.current = true;
       return start(id);
     },
     [start, clearTimer],
@@ -225,6 +236,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     if (!INSTALLED || !id || endingRef.current || getConnectionState() !== "live") return;
     mismatchStreakRef.current = 0;
     incompleteStreakRef.current = 0;
+    recoveryUsedRef.current = false;
     await request(true);
   }, [request]);
 
@@ -236,6 +248,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     runAgainRef.current = false;
     mismatchStreakRef.current = 0;
     incompleteStreakRef.current = 0;
+    recoveryUsedRef.current = false;
   }, [userId, ending, clearTimer]);
 
   // The state becoming live starts a sync without resetting the counts or the timer. A return to
@@ -295,6 +308,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       // A foreground lifts the stops after repeated owner mismatches or incomplete syncs.
       mismatchStreakRef.current = 0;
       incompleteStreakRef.current = 0;
+    recoveryUsedRef.current = false;
 
       const actions = onVisible({
         awayMs,

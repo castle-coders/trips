@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useAuth } from "../lib/auth";
 import {
   account,
@@ -9,13 +9,16 @@ import {
   oauthAppName,
   oauthErrorMessage,
   oauthScopeLabel,
+  isConnectionChange,
   type MeResponse,
 } from "../lib/api";
+import { autoLoadDecision, type LiveLoadOutcome } from "../lib/offline/pageRules";
 import type { OAuthGrant } from "../lib/types";
 import { Link } from "react-router-dom";
+import { useConnection } from "../lib/offline/connection";
 
 export function Account() {
-  const { refreshUser, logout, endForLink, pendingLink, confirmLink, cancelLink, linkResult, clearLinkResult } = useAuth();
+  const { refreshUser, logout, signingOut, endForLink, pendingLink, confirmLink, cancelLink, linkResult, clearLinkResult } = useAuth();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -34,35 +37,104 @@ export function Account() {
   const [grants, setGrants] = useState<OAuthGrant[]>([]);
   const [grantsLoading, setGrantsLoading] = useState(true);
   const [grantsErr, setGrantsErr] = useState("");
+  const [grantsFailed, setGrantsFailed] = useState(false);
   const [grantsMsg, setGrantsMsg] = useState("");
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    account.listGrants()
-      .then(setGrants)
-      .catch((err) => setGrantsErr(oauthErrorMessage(err)))
-      .finally(() => setGrantsLoading(false));
-  }, []);
+  // Nothing on this page is fetched unless the app is live (TDD 11.5). Automatic loads are spaced by
+  // `autoLoadDecision` (TDD 11.7); Retry is explicit. All state stays in this component while the
+  // state is not live (the reduced view replaces the sections, it does not unmount the page), so
+  // typed input and the revoke confirmation survive a blip. A response that arrives after a newer
+  // request, or after the page left live, is not applied.
+  const live = useConnection() === "live";
+  const meSeq = useRef(0);
+  const grantsSeq = useRef(0);
+  const loadId = useRef(0);
+  const lastStartAt = useRef<number | null>(null);
+  const lastOutcome = useRef<LiveLoadOutcome | null>(null);
+  const meOnScreen = useRef(false);
+  const lastName = useRef("");
+  const waitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
+  const startLoad = useCallback((explicit: boolean) => {
+    const d = autoLoadDecision({
+      now: Date.now(),
+      lastStartAt: lastStartAt.current,
+      last: lastOutcome.current,
+      liveOnScreen: meOnScreen.current,
+      explicit,
+    });
+    if (d.kind === "skip") return;
+    if (waitTimer.current) clearTimeout(waitTimer.current);
+    waitTimer.current = null;
+    if (d.kind === "wait") {
+      setLoading(false);
+      setError((e) => e || "Failed to load account");
+      waitTimer.current = setTimeout(() => {
+        waitTimer.current = null;
+        startLoad(false);
+      }, d.ms);
+      return;
+    }
+
+    const id = ++loadId.current;
+    const seq = ++meSeq.current;
+    lastStartAt.current = Date.now();
+    lastOutcome.current = "running";
+    setError("");
+    if (!meOnScreen.current) setLoading(true);
     account.getMe()
       .then((data) => {
+        if (id === loadId.current) lastOutcome.current = "ok";
+        if (seq !== meSeq.current) return;
+        meOnScreen.current = true;
         setMe(data);
-        setName(data.name);
+        // Take the server's name only when the field still holds the last loaded one.
+        const prevLast = lastName.current;
+        lastName.current = data.name;
+        setName((cur) => (cur === prevLast ? data.name : cur));
       })
-      .catch((err) => setError(err.message || "Failed to load account"))
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (id === loadId.current) lastOutcome.current = isConnectionChange(err) ? "connection" : "failed";
+        if (seq === meSeq.current) setError(err?.message || "Failed to load account");
+      })
+      .finally(() => { if (seq === meSeq.current) setLoading(false); });
+
+    const gseq = ++grantsSeq.current;
+    setGrantsErr("");
+    setGrantsFailed(false);
+    account.listGrants()
+      .then((data) => { if (gseq === grantsSeq.current) setGrants(data); })
+      .catch((err) => {
+        if (gseq !== grantsSeq.current) return;
+        setGrantsErr(oauthErrorMessage(err));
+        setGrantsFailed(true);
+      })
+      .finally(() => { if (gseq === grantsSeq.current) setGrantsLoading(false); });
   }, []);
 
-  // Show merge result banner
+  const retire = useCallback(() => {
+    // The load's answer is not applied, and it never stays `running`. A late failure on the
+    // connection still records itself while no newer load has started.
+    meSeq.current += 1;
+    grantsSeq.current += 1;
+    if (lastOutcome.current === "running") lastOutcome.current = "ok";
+    if (waitTimer.current) clearTimeout(waitTimer.current);
+    waitTimer.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!live) return;
+    startLoad(false);
+    return retire;
+  }, [live, startLoad, retire]);
+
+  // Show merge result. After a merge the user id changes and this page remounts under the new key,
+  // so the new instance sees `linkResult` still set, shows the message once and clears it.
   useEffect(() => {
     if (linkResult === "merged") {
       setEmailMsg("Accounts linked successfully! Your emails have been merged.");
-      account.getMe().then((data) => {
-        setMe(data);
-        setName(data.name);
-      });
       clearLinkResult();
     } else if (linkResult === "same") {
       clearLinkResult();
@@ -77,6 +149,7 @@ export function Account() {
     try {
       const updated = await account.updateProfile({ name });
       setMe(updated);
+      lastName.current = updated.name;
       await refreshUser();
       setProfileMsg("Profile updated");
     } catch (err) {
@@ -173,13 +246,59 @@ export function Account() {
     }
   };
 
+  const signOutSection = (
+    <section className="rounded-lg border border-gray-200 bg-white p-5">
+      <h2 className="mb-4 text-lg font-semibold text-gray-900">Sign Out</h2>
+      <p className="mb-4 text-sm text-gray-500">
+        Sign out via Cloudflare Access. You may need to sign in again on your next visit.
+      </p>
+      <button
+        onClick={logout}
+        disabled={signingOut}
+        className="rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+      >
+        {signingOut ? "Signing out..." : "Sign out"}
+      </button>
+    </section>
+  );
+
+  const header = (
+    <div className="mb-8 flex items-center justify-between">
+      <h1 className="text-2xl font-bold text-gray-900">Account</h1>
+      <Link to="/" className="text-sm font-medium text-accent hover:text-accent-hover">
+        Back to trips
+      </Link>
+    </div>
+  );
+
+  if (!live) {
+    return (
+      <div className="mx-auto max-w-lg px-4 py-6 sm:px-6 sm:py-10">
+        {header}
+        {/* OfflineSection goes here (install target). */}
+        <p className="mb-8 text-sm text-gray-500">The rest of this page needs a connection.</p>
+        {signOutSection}
+      </div>
+    );
+  }
+
   if (loading) {
     return <p className="py-20 text-center text-gray-400">Loading...</p>;
   }
-  if (error) {
-    return <p className="py-20 text-center text-red-500">{error}</p>;
-  }
   if (!me) {
+    if (error) {
+      return (
+        <div className="py-20 text-center">
+          <p className="text-red-500">{error}</p>
+          <button
+            onClick={() => startLoad(true)}
+            className="mt-4 rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
     return <p className="py-20 text-center text-gray-400">Loading...</p>;
   }
 
@@ -188,12 +307,7 @@ export function Account() {
 
   return (
     <div className="mx-auto max-w-lg px-4 py-6 sm:px-6 sm:py-10">
-      <div className="mb-8 flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-gray-900">Account</h1>
-        <Link to="/" className="text-sm font-medium text-accent hover:text-accent-hover">
-          Back to trips
-        </Link>
-      </div>
+      {header}
 
       {/* Pending link confirmation banner */}
       {pendingLink && (
@@ -311,7 +425,7 @@ export function Account() {
 
         {grantsLoading ? (
           <p className="py-4 text-center text-sm text-gray-400">Loading...</p>
-        ) : (
+        ) : grantsFailed && !grants.length ? null : (
           <div className="overflow-x-auto rounded-lg border border-gray-200">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-gray-200 bg-gray-50">
@@ -380,18 +494,9 @@ export function Account() {
         {grantsMsg && <p className="mt-3 text-sm text-green-600">{grantsMsg}</p>}
       </section>
 
-      <section className="rounded-lg border border-gray-200 bg-white p-5">
-        <h2 className="mb-4 text-lg font-semibold text-gray-900">Sign Out</h2>
-        <p className="mb-4 text-sm text-gray-500">
-          Sign out via Cloudflare Access. You may need to sign in again on your next visit.
-        </p>
-        <button
-          onClick={logout}
-          className="rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
-        >
-          Sign out
-        </button>
-      </section>
+      {/* OfflineSection goes here (install target), before Sign Out. */}
+
+      {signOutSection}
     </div>
   );
 }

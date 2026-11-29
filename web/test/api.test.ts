@@ -1040,3 +1040,142 @@ describe("isUnreachable, isAccessRedirect, isConnectionChange", () => {
     expect(connection.getConnectionState()).toBe("live");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Amendment 2026-11-29 (TDD 11.7): quiet reads, core reads, encoded path ids
+// ---------------------------------------------------------------------------
+
+const QUIET_READS: Array<{ name: string; call: (api: FreshApi["api"]) => Promise<unknown> }> = [
+  { name: "invitesApi.list", call: (api) => api.invitesApi.list("trip-1") },
+  { name: "usersApi.list", call: (api) => api.usersApi.list() },
+  { name: "account.listGrants", call: (api) => api.account.listGrants() },
+  { name: "audit.trip", call: (api) => api.audit.trip("trip-1") },
+];
+
+const CORE_READS: Array<{ name: string; call: (api: FreshApi["api"]) => Promise<unknown> }> = [
+  { name: "account.getMe", call: (api) => api.account.getMe() },
+  { name: "trips.list", call: (api) => api.trips.list() },
+  { name: "trips.get", call: (api) => api.trips.get("trip-1") },
+  { name: "participants.list", call: (api) => api.participants.list("trip-1") },
+  { name: "itineraries.list", call: (api) => api.itineraries.list("trip-1") },
+];
+
+describe("quiet reads (non-core) do not report unreachable", () => {
+  describe.each(QUIET_READS)("$name", ({ call }) => {
+    it("network failure: state stays live, no listener call, same error", async () => {
+      const { api, connection, listener } = await startIn("live");
+      stubFetch(fetchRejecting());
+      const e = await rejection(call(api));
+      expect(e).toMatchObject({ name: "ApiError", kind: "network", message: "No connection" });
+      expect(connection.getConnectionState()).toBe("live");
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it("timeout: state stays live, no listener call, same error", async () => {
+      vi.useFakeTimers();
+      const { api, connection, listener } = await startIn("live");
+      stubFetch(fetchHanging());
+      const result = rejection(call(api));
+      await vi.advanceTimersByTimeAsync(api.READ_TIMEOUT_MS);
+      expect(await result).toMatchObject({ name: "ApiError", kind: "timeout", message: "No connection" });
+      expect(connection.getConnectionState()).toBe("live");
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it("503: state stays live, no listener call, same error", async () => {
+      const { api, connection, listener } = await startIn("live");
+      stubFetch(fetchResolving(jsonResponse({ error: "x" }, 503)));
+      const e = await rejection(call(api));
+      expect(e).toMatchObject({ name: "ApiError", kind: "http", status: 503, message: "x" });
+      expect(connection.getConnectionState()).toBe("live");
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it("Access redirect still moves the state to signin_needed", async () => {
+      const { api, connection } = await startIn("live");
+      stubFetch(fetchResolving(opaqueRedirect()));
+      const e = await rejection(call(api));
+      expect(e).toMatchObject({ kind: "access_redirect" });
+      expect(connection.getConnectionState()).toBe("signin_needed");
+    });
+
+    it("a 200 still reports answer", async () => {
+      const { api, connection } = await startIn("offline");
+      stubFetch(fetchResolving(jsonResponse([])));
+      await call(api);
+      expect(connection.getConnectionState()).toBe("live");
+    });
+  });
+});
+
+describe("core reads still move the state to offline", () => {
+  describe.each(CORE_READS)("$name", ({ call }) => {
+    it("network failure", async () => {
+      const { api, connection } = await startIn("live");
+      stubFetch(fetchRejecting());
+      await rejection(call(api));
+      expect(connection.getConnectionState()).toBe("offline");
+    });
+
+    it("timeout", async () => {
+      vi.useFakeTimers();
+      const { api, connection } = await startIn("live");
+      stubFetch(fetchHanging());
+      const result = rejection(call(api));
+      await vi.advanceTimersByTimeAsync(api.READ_TIMEOUT_MS);
+      await result;
+      expect(connection.getConnectionState()).toBe("offline");
+    });
+
+    it("503", async () => {
+      const { api, connection } = await startIn("live");
+      stubFetch(fetchResolving(jsonResponse({}, 503)));
+      await rejection(call(api));
+      expect(connection.getConnectionState()).toBe("offline");
+    });
+  });
+});
+
+describe("path ids are one path segment", () => {
+  const CRAFTED = ["../auth/login?next=/", "..%2Fauth%2Flogin%3Fnext%3D%2F", "a/../../auth/login"];
+
+  async function requestedUrl(call: (api: FreshApi["api"]) => Promise<unknown>): Promise<URL> {
+    const { api } = await startIn("live");
+    const mock = stubFetch(fetchResolving(() => jsonResponse({})));
+    await call(api).catch(() => undefined);
+    return new URL(fetchCall(mock).url, "http://localhost");
+  }
+
+  describe.each(CRAFTED)("id %s", (id) => {
+    it("trip id", async () => {
+      for (const call of [
+        (api: FreshApi["api"]) => api.trips.get(id),
+        (api: FreshApi["api"]) => api.participants.list(id),
+        (api: FreshApi["api"]) => api.invitesApi.list(id),
+      ]) {
+        const u = await requestedUrl(call);
+        expect(u.pathname.startsWith("/api/trips/")).toBe(true);
+        expect(u.pathname).not.toContain("/auth/login");
+        expect(u.search).toBe("");
+        expect(u.pathname.split("/")[3]).toBeDefined();
+        expect(u.pathname.split("/").slice(0, 4).join("/")).toBe(`/api/trips/${encodeURIComponent(id)}`);
+      }
+    });
+
+    it("invite token", async () => {
+      const u = await requestedUrl((api) => api.invitesApi.getInfo(id));
+      expect(u.pathname.startsWith("/api/auth/invite/")).toBe(true);
+      expect(u.pathname).not.toContain("/auth/login");
+      expect(u.search).toBe("");
+      expect(u.pathname.split("/")).toHaveLength(5);
+    });
+
+    it("participant id", async () => {
+      const u = await requestedUrl((api) => api.participants.update("trip-1", id, {}));
+      expect(u.pathname.startsWith("/api/trips/trip-1/participants/")).toBe(true);
+      expect(u.pathname).not.toContain("/auth/login");
+      expect(u.search).toBe("");
+      expect(u.pathname.split("/")).toHaveLength(6);
+    });
+  });
+});

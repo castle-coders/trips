@@ -840,6 +840,8 @@ Tree: `AuthProvider`, `OfflineProvider`, `BrowserRouter`, `DevLoginGate`, then `
 
 This removes today's dead end, where a failed `GET /auth/me` leaves "Authenticating..." on screen forever.
 
+*Amended 2026-11-29 (PWA swarm, Phase 3).* As built, the "otherwise" row is only reachable while `status` is `loading`, which `ProtectedRoute` shows as "Loading...". The two leftover combinations (`ready` with no user while `live`; `error` while `signin_needed`) render the generic failure line with Retry, so no state is without a control. `SignedOutScreen` offers Sign in as well as Retry. The screens for `no_access`, the failure line and `NeedsConnection` have wording the FDD does not give.
+
 `AdminRoute` renders `NeedsConnection` when the state is not `live`. `AcceptInvite` does the same.
 
 ### 11.3 Dashboard
@@ -891,6 +893,40 @@ export function useInstallOption(): InstallOption;
 - `kind` is `"none"` when `INSTALLED`. It is `"prompt"` when an event is held. It is `"ios"` when the user agent is iPhone, iPad or iPod, or `MacIntel` with touch points (iPadOS). Otherwise `"none"`.
 - Chromium does not fire `beforeinstallprompt` when the app is already installed, so a tab next to an installed app shows no card.
 - `InstallCard` shows the text of FDD 5.6. "Install app" calls `prompt()`. "Not now" and "Got it" set `offline_install_card_dismissed`.
+
+### 11.7 Amendments from the Gate 3 reviews (2026-11-29)
+
+Both reviewers refused the gate. The rules below replace the text of 11.2 to 11.5 where they differ.
+
+**Only core reads move the connection state to `offline`.** The core reads are `GET /auth/me`, `GET /trips`, `GET /trips/{id}`, its participants and its itineraries. Every other read (invites, the user directory, grants, audit and activity, the admin lists, link previews) still reports `answer` and `signin`, and still times out, but its failure does not report `unreachable`. Before, a failed secondary read took the whole app to read-only, and with a sibling read answering it flipped the state back and forth. `request()` takes this as an option, and the wrappers in `api.ts` set it. Path ids are passed through `encodeURIComponent`.
+
+**Automatic live loads are spaced.** A page starts an automatic live load for one key (page, trip, user) at most once in `LIVE_RELOAD_GAP_MS` (15 seconds). `autoLoadDecision` in `web/src/lib/offline/pageRules.ts` decides: load now; skip, when live data from a load that succeeded inside the gap is already on screen; or wait, when the last load failed inside the gap, in which case the page arms one timer for the remainder and shows the error with Retry meanwhile. An explicit Retry always loads. Before, one core read answering `5xx` while its siblings answered `200` made the page reload at request rate (668 requests in 10 seconds in the reviewer's simulation) and never load.
+
+**What is on screen when the state leaves `live`.** `notLiveView` in `pageRules.ts` decides between the saved bundle, keeping the live data already on screen (read-only), and the notice. Live data is kept in a tab while a user is set, and in the installed app only while the store still belongs to that user (`offline.status(userId)` is not null): a sign-out in another window empties the store, and the page must then drop the trip. Pending invites are never rendered when the page is read-only.
+
+**Read-only.** `readOnly` is `conn !== "live"` or the data on screen is a saved copy. Write controls come back when the fresh data has loaded, not when the state flips. The Dashboard's create form is rendered only while `live`, keeping its draft.
+
+**Open forms keep their contents.** A form or modal that is open when the page goes read-only stays mounted with what was typed. Its submit button is disabled and it shows "No connection. Your changes are kept." The buttons that open a form stay gated by the role flags. `EditTripModal` and `ItineraryForm` take a `disabled` prop for this. The Account page sets the name field from the server only when the field still holds the last loaded name. `AdminRoute` keeps `Admin` mounted, hidden under `NeedsConnection`, once it has been shown, so a one-time client secret is not lost. This is FDD 5.4: "a failed write leaves the form open with its contents and an error".
+
+**A write answered under an older load is dropped.** Every write handler on the trip page notes the load sequence before its request. If the sequence has moved when the answer arrives (the user changed, the role changed, the page reloaded), the handler does not patch state and calls `load()`. `ProtectedRoute` keys its children by `user.id`, so a page instance never outlives its user.
+
+**Write-through.** `shouldWriteThrough` in `pageRules.ts` holds the guard of 11.4, and is false while `signingOut`. When the user removes their own participant row, the page deletes the bundle and leaves. When the user changes their own role, in either direction, the page deletes the bundle before it reloads. `refresh()` follows every `deleteBundle`.
+
+**Banner and empty states.** `bannerText` in `pageRules.ts` returns the wording of FDD 5.6. "Saved" means `status.tripCount > 0`, not that a sync record exists. In the installed app the banner waits for `status` before it says nothing is saved. A saved Dashboard with no trips says "No trips are saved on this device." The banner is shown only with a user set; with no user the screens of 11.2 stand alone.
+
+**Screens.** `noUserScreen(status, conn)` in `pageRules.ts` returns the screen for each of the fifteen combinations, each with a control. The failure screen for `ready` with no user while `live` appears only after one second of "Loading...", because that combination also occurs for a moment on the success path. `NeedsConnection` says "Sign in to open this page." with a Sign in button when the state is `signin_needed`. `AcceptInvite` remembers that its read failed on the connection and keeps the Retry screen.
+
+**Signed out elsewhere.** In `session.ts`, an Access redirect that arrives while a sign-out is recorded returns `signed_out`, not `signin_needed`: in step 1 (the pending flag), and in step 3 when `offline_auto_signin_at` holds `signed_out`. `decideAuth` clears the user for `signed_out`, so pages in every window unmount.
+
+**Recovery and the sync cap.** At the cap of 11.1 one recovery start is allowed, then none until a complete sync, a foreground or a user change. Before, every 30 second probe counted as a recovery and the cap never held.
+
+**In-flight loads.** A live load in flight is retired only by a change of trip or user, or by unmount. A rerun of the effect while it runs (a state flip, React's double run in development) leaves it alone, and its answer is applied when it arrives: as live data when the state is `live`, read-only through `notLiveView` when it is not. Before, every flip threw the load away and the page showed an error for up to 15 seconds on a working connection.
+
+**The Dashboard keeps a live list too.** When the state leaves `live` with a live list on screen, the list stays, in a tab while a user is set and in the installed app while the store still belongs to the user. The saved list is for a start while not `live`. A background reload does not blank a visible list.
+
+**Forms and role.** Forms stay gated by role, though not by connection: a lost role closes an open form, a lost connection keeps it with its draft and a disabled submit. The submit handlers also refuse while disabled.
+
+**Tests.** `pageRules.ts` is plain and has a test file. No test renders React.
 
 ## 12. Security Design
 

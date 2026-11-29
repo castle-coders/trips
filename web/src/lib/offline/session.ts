@@ -181,8 +181,10 @@ export async function startSession(deps: SessionDeps): Promise<SessionStart> {
     if (outcome === "redirect") {
       // The session has ended. There is no second trip to the logout. The flag does not wait
       // for the wipe: offline_wipe_pending keeps the store unreadable and retried.
+      // A recorded sign-out is not a plain expiry: the answer is signed_out, so decideAuth
+      // clears the user and no page stays mounted (TDD 11.7, signed out elsewhere).
       clearSignoutPending();
-      return { kind: "signin_needed", user: null };
+      return { kind: "signed_out" };
     }
     // A 200, or an answer that does not say the session ended (401, 404, 5xx): the Access
     // session is alive. Go to the logout unless a trip was made a moment ago.
@@ -212,8 +214,20 @@ export async function startSession(deps: SessionDeps): Promise<SessionStart> {
 
   if (me === undefined) {
     const e = failure;
-    if (isUnreachable(e)) return { kind: "offline", user: await savedIdentity(installed, unreadable) };
-    if (isAccessRedirect(e)) return { kind: "signin_needed", user: await savedIdentity(installed, unreadable) };
+    // A sign-out is recorded (the auto sign-in value says signed_out) until a live start clears it.
+    // The pending flag cannot be set here: step 1 handles it.
+    const signOutRecorded = isAutoSignInSignedOut();
+    if (isUnreachable(e)) {
+      const user = await savedIdentity(installed, unreadable);
+      // A recorded sign-out and no owner on this device: the keep-user rule must not keep a page.
+      if (signOutRecorded && user === null) return signedOut();
+      return { kind: "offline", user };
+    }
+    // An Access redirect after a recorded sign-out is the sign-out, not an expiry.
+    if (isAccessRedirect(e)) {
+      if (signOutRecorded) return signedOut();
+      return { kind: "signin_needed", user: await savedIdentity(installed, unreadable) };
+    }
     if (e instanceof ApiError && e.kind === "http" && (e.status === 401 || e.status === 404)) {
       await wipe(installed);
       return { kind: "no_access" };

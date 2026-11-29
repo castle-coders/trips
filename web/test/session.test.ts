@@ -13,6 +13,7 @@ import {
   startSession,
   type SessionDeps,
 } from "../src/lib/offline/session";
+import { decideAuth } from "../src/lib/offline/authDecision";
 import * as store from "../src/lib/offline/store";
 
 const NOW = new Date("2026-06-15T12:00:00.000Z");
@@ -322,7 +323,7 @@ describe.each([true, false])("pending sign-out, installed=%s", (installed) => {
     expect(await owned()).toBeNull();
 
     t += 5_000;
-    expect(await run(fails(apiError("access_redirect")))).toEqual({ kind: "signin_needed", user: null });
+    expect(await run(fails(apiError("access_redirect")))).toEqual({ kind: "signed_out" });
     expect(localStorage.getItem(FLAG)).toBeNull();
     expect(await owned()).toBeNull();
   });
@@ -368,11 +369,8 @@ describe.each([true, false])("pending sign-out, installed=%s", (installed) => {
     expect(localStorage.getItem(FLAG)).toBe("1");
   });
 
-  it("an Access redirect clears the flag and returns signin_needed with no user", async () => {
-    expect(await startSession(deps(installed, fails(apiError("access_redirect"))))).toEqual({
-      kind: "signin_needed",
-      user: null,
-    });
+  it("an Access redirect clears the flag and returns signed_out (a recorded sign-out is not an expiry)", async () => {
+    expect(await startSession(deps(installed, fails(apiError("access_redirect"))))).toEqual({ kind: "signed_out" });
     expect(localStorage.getItem(FLAG)).toBeNull();
   });
 
@@ -426,10 +424,7 @@ describe("pending sign-out, the wipe fails", () => {
     breakIdb();
     store.closeStore();
     localStorage.setItem("offline_signout_pending", "1");
-    expect(await startSession(deps(true, fails(apiError("access_redirect"))))).toEqual({
-      kind: "signin_needed",
-      user: null,
-    });
+    expect(await startSession(deps(true, fails(apiError("access_redirect"))))).toEqual({ kind: "signed_out" });
     expect(localStorage.getItem("offline_signout_pending")).toBeNull();
     expect(localStorage.getItem("offline_wipe_pending")).toBe("1");
   });
@@ -452,14 +447,13 @@ describe("pending sign-out, the wipe fails", () => {
     expect(localStorage.getItem("offline_signout_pending")).toBe("1");
     expect(localStorage.getItem("offline_wipe_pending")).toBe("1");
 
-    expect(await startSession(deps(true, fails(apiError("access_redirect"))))).toEqual({
-      kind: "signin_needed",
-      user: null,
-    });
+    expect(await startSession(deps(true, fails(apiError("access_redirect"))))).toEqual({ kind: "signed_out" });
     expect(localStorage.getItem("offline_signout_pending")).toBeNull();
 
     expect(await startSession(deps(true, ok()))).toEqual({ kind: "live", user: ME_A });
     expect(setOwner).not.toHaveBeenCalled();
+    // The provider clears the recorded sign-out when decideAuth sees a live start.
+    clearAutoSignIn();
     // Nothing of the saved identity is returned while the wipe is pending.
     expect(await startSession(deps(true, fails(apiError("network"))))).toEqual({ kind: "offline", user: null });
     expect(await startSession(deps(true, fails(apiError("access_redirect"))))).toEqual({
@@ -990,5 +984,92 @@ describe("claimAutoSignIn", () => {
     expect(claimAutoSignIn(at(AUTO_SIGNIN_GAP_MS + 1000))).toBe(false);
     clearAutoSignIn();
     expect(claimAutoSignIn(at(AUTO_SIGNIN_GAP_MS + 2000))).toBe(true);
+  });
+});
+
+describe("signed out elsewhere (TDD 11.7)", () => {
+  const FLAG = "offline_auto_signin_at";
+  const unreachable = () => fails(apiError("network"));
+  const redirect = () => fails(apiError("access_redirect"));
+  const onScreen = { id: "user-a" };
+  const decide = (result: Awaited<ReturnType<typeof startSession>>, currentUser: { id: string } | null = onScreen) =>
+    decideAuth({ result, autoSignIn: false, start: false, currentUser, dev: false, installed: true, claim: () => false });
+
+  /** Reproduces what endSession({installed:false}) leaves behind in another window. */
+  async function signOutElsewhere() {
+    store.closeStore();
+    await endSession(deps(false, ok()));
+    // Back from the logout: the pending flag is cleared, the recorded sign-out stays.
+    localStorage.removeItem("offline_signout_pending");
+    expect(localStorage.getItem(FLAG)).toBe("signed_out");
+  }
+
+  it("the installed window's next start with a redirect or an unreachable getMe returns signed_out, and the page unmounts", async () => {
+    await seed(ME_A, { syncAt: ago(DAY) });
+    await signOutElsewhere();
+    expect((await snapshot()).owner).toBeNull();
+
+    const viaRedirect = await startSession(deps(true, redirect()));
+    expect(viaRedirect).toEqual({ kind: "signed_out" });
+    expect(decide(viaRedirect).user).toBeNull();
+
+    const viaOffline = await startSession(deps(true, unreachable()));
+    expect(viaOffline).toEqual({ kind: "signed_out" });
+    expect(decide(viaOffline).user).toBeNull();
+  });
+
+  it("the same while the pending flag is still set", async () => {
+    await seed(ME_A, { syncAt: ago(DAY) });
+    await endSession(deps(false, ok()));
+    expect(localStorage.getItem("offline_signout_pending")).toBe("1");
+    const r = await startSession(deps(true, redirect()));
+    expect(r).toEqual({ kind: "signed_out" });
+    expect(decide(r).user).toBeNull();
+    expect(localStorage.getItem("offline_signout_pending")).toBeNull();
+  });
+
+  it("a plain expiry keeps the saved identity and the page", async () => {
+    await seed(ME_A, { syncAt: ago(DAY) });
+    const r = await startSession(deps(true, redirect()));
+    expect(r.kind).toBe("signin_needed");
+    expect(r.kind === "signin_needed" && r.user?.id).toBe("user-a");
+    expect(decide(r).user).toBe("keep");
+  });
+
+  it("unreachable with no sign-out recorded: offline with the saved identity (installed), null (tab)", async () => {
+    await seed(ME_A, { syncAt: ago(DAY) });
+    const r = await startSession(deps(true, unreachable()));
+    expect(r.kind).toBe("offline");
+    expect(r.kind === "offline" && r.user?.id).toBe("user-a");
+    const t = await startSession(deps(false, unreachable()));
+    expect(t).toEqual({ kind: "offline", user: null });
+    expect(decide(t).user).toBe("keep");
+  });
+
+  it("unreachable with a sign-out recorded but a saved owner present: offline with that identity", async () => {
+    await seed(ME_A, { syncAt: ago(DAY) });
+    localStorage.setItem(FLAG, "signed_out");
+    const r = await startSession(deps(true, unreachable()));
+    expect(r.kind).toBe("offline");
+    expect(r.kind === "offline" && r.user?.id).toBe("user-a");
+  });
+
+  it("a recorded sign-out does not stick: after a live start is cleared, a redirect is signin_needed", async () => {
+    await seed(ME_A, { syncAt: ago(DAY) });
+    await endSession(deps(true, unreachable()));
+    localStorage.removeItem("offline_signout_pending");
+    const live = await startSession(deps(true, ok()));
+    expect(live).toEqual({ kind: "live", user: ME_A });
+    expect(decide(live).clearAutoSignIn).toBe(true);
+    clearAutoSignIn();
+    const r = await startSession(deps(true, redirect()));
+    expect(r.kind).toBe("signin_needed");
+    expect(r.kind === "signin_needed" && r.user?.id).toBe("user-a");
+  });
+
+  it("a 200 while the flag holds signed_out is live and adopts the owner", async () => {
+    localStorage.setItem(FLAG, "signed_out");
+    expect(await startSession(deps(true, ok()))).toEqual({ kind: "live", user: ME_A });
+    expect((await snapshot()).owner).toBe("user-a");
   });
 });

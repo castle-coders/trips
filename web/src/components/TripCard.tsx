@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { Check } from "lucide-react";
 import type { Trip } from "../lib/types";
 import { formatDateRange } from "../lib/format";
 import { useAuth } from "../lib/auth";
@@ -9,7 +10,7 @@ const roleBadgeStyles: Record<string, string> = {
   viewer: "bg-gray-100 text-gray-500",
 };
 
-export function TripCard({ trip }: { trip: Trip }) {
+export function TripCard({ trip, saved = false }: { trip: Trip; saved?: boolean }) {
   const { user } = useAuth();
   const role = user?.role || "viewer";
   return (
@@ -31,6 +32,12 @@ export function TripCard({ trip }: { trip: Trip }) {
       <p className="text-xs text-gray-400">
         {formatDateRange(trip.startDate, trip.endDate)}
       </p>
+      {saved && (
+        <p className="mt-2 inline-flex items-center gap-1 text-xs text-emerald-700">
+          <Check className="h-3 w-3" aria-hidden="true" />
+          Available offline
+        </p>
+      )}
     </Link>
   );
 }
