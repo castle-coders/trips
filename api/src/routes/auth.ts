@@ -981,4 +981,40 @@ app.openapi(
   }
 );
 
+// ── Sign-in redirect (DEVICE_SESSION_TDD 4.2) ────────────────
+// A plain handler, so it is not in the OpenAPI document. No middleware: Cloudflare Access has
+// already required a session before the request arrives, and the handler reveals nothing.
+
+const NEXT_MAX_LENGTH = 512;
+// C0 controls, DEL and C1 controls. Browsers drop tab and newlines from a URL, so "/\t/host"
+// would otherwise become "//host".
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * A path on this app, or "/". Never another origin, never back into the API.
+ * The path must mean the same thing to the Worker, the browser and the edge, so anything a
+ * browser or Cloudflare would normalise is refused: backslashes, empty segments, percent
+ * escapes and dot segments in the path. Query and fragment are not restricted.
+ */
+export function safeNext(raw: string | undefined): string {
+  if (typeof raw !== "string") return "/";
+  if (raw.length > NEXT_MAX_LENGTH) return "/";
+  if (raw[0] !== "/") return "/";
+  if (CONTROL_CHARACTER.test(raw)) return "/";
+  // Browsers strip trailing spaces from a URL, so the path is judged without them.
+  const path = raw.split(/[?#]/, 1)[0].trimEnd();
+  // "//host" and "/\host" are read by browsers as another origin.
+  if (path.includes("\\") || path.includes("//") || path.includes("%")) return "/";
+  if (/(?:^|\/)\.{1,2}(?:\/|$)/.test(path)) return "/";
+  // The Worker treats "/api/..." and "/api" itself as the API (index.ts).
+  if (/^\/api(?:\/|$)/.test(path)) return "/";
+  return raw;
+}
+
+app.get("/login", (c) => {
+  c.header("Cache-Control", "no-store");
+  return c.redirect(safeNext(c.req.query("next")), 302);
+});
+
 export default app;

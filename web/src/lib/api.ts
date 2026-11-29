@@ -17,6 +17,24 @@ const BASE = "/api";
 
 export const DEV_EMAIL_KEY = "dev_user_email";
 
+/**
+ * Why a request failed.
+ * - `access_redirect`: Cloudflare Access answered with its login redirect, so there is no session.
+ * - `http`: the API answered with a non-2xx status, carried in `status`.
+ */
+export type ApiFailure = "access_redirect" | "http";
+
+export class ApiError extends Error {
+  readonly kind: ApiFailure;
+  readonly status: number | undefined;
+  constructor(kind: ApiFailure, message: string, status?: number) {
+    super(message);
+    this.name = "ApiError";
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const devEmail = import.meta.env.DEV ? localStorage.getItem(DEV_EMAIL_KEY) : null;
   const res = await fetch(`${BASE}${path}`, {
@@ -32,15 +50,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // CF Access redirects to its login page when session expires;
   // with redirect: "manual" this shows as an opaque redirect instead of a CORS error
   if (res.type === "opaqueredirect" || res.status === 0) {
-    throw new Error("Unauthorized");
+    throw new ApiError("access_redirect", "Unauthorized");
   }
   if (res.status === 204) return undefined as T;
   if (res.status === 401) {
-    throw new Error("Unauthorized");
+    throw new ApiError("http", "Unauthorized", 401);
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `Request failed: ${res.status}`);
+    throw new ApiError("http", body.error || `Request failed: ${res.status}`, res.status);
   }
   return res.json();
 }

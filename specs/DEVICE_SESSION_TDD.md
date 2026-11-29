@@ -110,7 +110,9 @@ app.get("/login", (c) => {
 export function safeNext(raw: string | undefined): string;
 ```
 
-`safeNext` returns `/` unless `raw` starts with one `/`, has a second character other than `/` or `\`, contains no control character, does not start with `/api/`, and is at most 512 characters.
+`safeNext` returns `/` unless `raw` starts with `/`, is at most 512 characters, contains no control character, and its path (the part before `?` or `#`, without trailing spaces) has no backslash, no `//`, no `%`, no `.` or `..` segment, and is neither `/api` nor under `/api/`. Query and fragment are not restricted.
+
+*Amended 2026-11-28 (PWA swarm, Gate 0).* The first rule only refused `/api/` as written. A browser or Cloudflare's URL normalisation turns `/api\x`, `/./api/x`, `/x/../api/x` and `/%61pi/x` into `/api/...`, so the path is now required to mean the same thing to the Worker, the browser and the edge. The value returned is always `raw` itself, never a re-serialised URL: `/.//host` parses to a path of `//host`.
 
 The handler needs no middleware. In production Access has already required a session before the request arrives, and the handler reveals nothing. When device sessions are built it is limited to the Access entrance (`requireMount("access")`, 7.2). Until then the API has one entrance and the handler has no guard.
 
@@ -131,6 +133,8 @@ The hosting change is built before the offline PWA, so at this point the app has
 
 - `request()` in `api.ts` throws `ApiError` (`specs/PWA_TDD.md` 5) with kind `access_redirect` for an opaque redirect and kind `http` for a status, in place of the plain `Error`. The messages stay as they are, so no page changes. The other kinds and the outcome reporting arrive with the offline build.
 - `AuthProvider`: when `GET /auth/me` at start fails with `access_redirect`, it calls `signIn()`. A timestamp in `sessionStorage` allows one attempt in 5 minutes, so a login that is closed or fails leaves the page on its "Authenticating..." line and does not loop. A `401`, which means Access accepted a user the app does not know, never triggers it.
+
+  *Amended 2026-11-28 (PWA swarm, Gate 0).* A successful `GET /auth/me` clears the timestamp. Without that, signing out and returning within 5 minutes left the page on "Authenticating...".
 
 The offline build then replaces the second point with `claimAutoSignIn` and the "Sign in" buttons (`specs/PWA_TDD.md` 10.2, 10.4).
 

@@ -276,7 +276,7 @@ It runs in a browser tab and in the installed app alike (FDD 6.2). `__SW_ENABLED
 
 ### 4.6 `index.html`, font and headers
 
-- `index.html`: remove the three Google Fonts lines and the `accounts.google.com/gsi/client` script. Add `<meta name="theme-color" content="#fafafa" />` and `<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />`.
+- `index.html`: remove the three Google Fonts lines. (The unused `accounts.google.com/gsi/client` script was removed with the hosting change, 2026-11-28, so the public page loads no third-party script.) Add `<meta name="theme-color" content="#fafafa" />` and `<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />`.
 - `main.tsx`: `import "@fontsource-variable/inter";` before `./index.css`.
 - `index.css`: `--font-sans: "Inter Variable", system-ui, -apple-system, sans-serif;`. The package's family name is `Inter Variable`. With the old name the font is bundled but never used **(spike)**.
 - `web/public/_headers`:
