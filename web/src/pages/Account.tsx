@@ -15,7 +15,7 @@ import type { OAuthGrant } from "../lib/types";
 import { Link } from "react-router-dom";
 
 export function Account() {
-  const { refreshUser, logout, pendingLink, confirmLink, cancelLink, linkResult, clearLinkResult } = useAuth();
+  const { refreshUser, logout, endForLink, pendingLink, confirmLink, cancelLink, linkResult, clearLinkResult } = useAuth();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -94,6 +94,9 @@ export function Account() {
       const { token, expiresAt } = await account.generateLinkToken();
       localStorage.setItem(LINK_TOKEN_KEY, token);
       localStorage.setItem(LINK_TOKEN_EXPIRES_KEY, expiresAt);
+
+      // The link flow ends this session. Saved trips leave the device first (TDD 10.3).
+      await endForLink();
 
       if (import.meta.env.DEV) {
         localStorage.removeItem(DEV_EMAIL_KEY);

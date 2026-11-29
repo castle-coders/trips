@@ -12,7 +12,7 @@ import type {
   AuditEntityQuery,
   AdminAuditQuery,
 } from "./types";
-import { reportOutcome } from "./offline/connection";
+import { beginRequest, reportOutcome } from "./offline/connection";
 
 const BASE = "/api";
 
@@ -21,7 +21,7 @@ export const DEV_EMAIL_KEY = "dev_user_email";
 /**
  * Why a request failed.
  * - `network`: `fetch` rejected, so nothing answered.
- * - `timeout`: a read got no complete answer within READ_TIMEOUT_MS.
+ * - `timeout`: a read stalled for READ_TIMEOUT_MS before its headers or before its body.
  * - `access_redirect`: Cloudflare Access answered with its login redirect, so there is no session.
  * - `http`: the API answered with a non-2xx status, carried in `status`.
  */
@@ -38,7 +38,7 @@ export class ApiError extends Error {
   }
 }
 
-/** How long a read may take before it counts as no connection. Writes have no timeout. */
+/** How long a read may stall, before the headers and again before the body, before it counts as no connection. Writes have no timeout. */
 export const READ_TIMEOUT_MS = 5000;
 
 /** Network failure, read timeout, or a 5xx answer. */
@@ -78,6 +78,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const devEmail = import.meta.env.DEV ? localStorage.getItem(DEV_EMAIL_KEY) : null;
   const read = isRead(init);
   const callerSignal = init?.signal ?? undefined;
+  const ticket = beginRequest();
 
   // Reads only: one controller that aborts on the timeout or on the caller's own signal.
   const controller = read ? new AbortController() : undefined;
@@ -87,16 +88,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (controller) {
     if (callerSignal?.aborted) onCallerAbort();
     else callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  /** (Re)starts the stall timer: once for the headers, again for the body. Reads only. */
+  const armTimer = () => {
+    if (!controller) return;
+    if (timer !== undefined) clearTimeout(timer);
     timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, READ_TIMEOUT_MS);
-  }
+  };
+  armTimer();
 
   /** Nothing answered, or the answer did not arrive whole. The caller's own abort is passed on as it is. */
   const noAnswer = (cause: unknown): unknown => {
     if (!timedOut && callerSignal?.aborted) return cause;
-    if (read) reportOutcome("unreachable");
+    if (read) reportOutcome("unreachable", ticket);
     return new ApiError(timedOut ? "timeout" : "network", "No connection");
   };
 
@@ -117,39 +124,41 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch (cause) {
       throw noAnswer(cause);
     }
+    // Headers arrived: the body gets its own full stall limit.
+    armTimer();
     // CF Access redirects to its login page when session expires;
     // with redirect: "manual" this shows as an opaque redirect instead of a CORS error
     if (res.type === "opaqueredirect" || res.status === 0) {
-      reportOutcome("signin");
+      reportOutcome("signin", ticket);
       throw new ApiError("access_redirect", "Unauthorized");
     }
     if (res.status === 204) {
-      reportOutcome("answer");
+      reportOutcome("answer", ticket);
       return undefined as T;
     }
     if (res.status === 401) {
-      reportOutcome("answer");
+      reportOutcome("answer", ticket);
       throw new ApiError("http", "Unauthorized", 401);
     }
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      if (res.status < 500 || res.status > 599) reportOutcome("answer");
-      else if (read) reportOutcome("unreachable");
+      if (res.status < 500 || res.status > 599) reportOutcome("answer", ticket);
+      else if (read) reportOutcome("unreachable", ticket);
       throw new ApiError("http", body.error || `Request failed: ${res.status}`, res.status);
     }
     let data: T;
     try {
-      // Awaited here so the read timeout also covers the body.
+      // Awaited here so the stall limit also covers the body.
       data = await res.json();
     } catch (cause) {
       // The API answered, but not with JSON: still an answer, and the error is passed on as before.
       if (cause instanceof SyntaxError) {
-        reportOutcome("answer");
+        reportOutcome("answer", ticket);
         throw cause;
       }
       throw noAnswer(cause);
     }
-    reportOutcome("answer");
+    reportOutcome("answer", ticket);
     return data;
   } finally {
     if (timer !== undefined) clearTimeout(timer);

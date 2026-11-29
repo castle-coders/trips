@@ -9,6 +9,7 @@ import { DevLogin } from "./pages/DevLogin";
 import { Footer } from "./components/Footer";
 import { OfflineScreen, SignInScreen } from "./components/ConnectionScreens";
 import { useConnection } from "./lib/offline/connection";
+import { OfflineProvider } from "./lib/offline/OfflineProvider";
 
 function NoUser() {
   const conn = useConnection();
@@ -41,6 +42,7 @@ function DevLoginGate({ children }: { children: React.ReactNode }) {
 export default function App() {
   return (
     <AuthProvider>
+      <OfflineProvider>
       <BrowserRouter>
         <DevLoginGate>
         <Routes>
@@ -81,6 +83,7 @@ export default function App() {
         <Footer />
         </DevLoginGate>
       </BrowserRouter>
+      </OfflineProvider>
     </AuthProvider>
   );
 }
