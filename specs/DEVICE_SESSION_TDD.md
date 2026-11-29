@@ -94,6 +94,8 @@ Dashboard changes, in this order so nothing is exposed early:
 1. Deploy the Worker with `GET /auth/login` (4.2) and the web app with `signIn()` (4.3). While the "Trips" application still covers the hostname, both are inert: the page load itself still triggers the login.
 2. Change the "Trips" application's domain from `<host>` to `<host>/api/*`.
 
+*Amended 2026-11-29 (after Checkpoint A).* When Access has no page to return to after a login, it sends the browser to the application's domain as written: `https://<host>/api/*`. That happens after the login Access offers following sign-out, from the App Launcher, and from an expired login link. The Worker had no such route and answered `404`. It now answers `GET /api/*` (that literal path) with `302` to `/` (`api/src/index.ts`).
+
 `/api/mcp` stays under "Trips" with its Service Auth policy. The Eval and Invites & Linking applications are untouched.
 
 ### 4.2 `GET /auth/login`

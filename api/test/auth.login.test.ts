@@ -360,3 +360,27 @@ describe("GET /auth/login", () => {
     expect(paths).not.toContain("/auth/login");
   });
 });
+
+// The Access application's domain is "<host>/api/*". With no page to return to, Access sends the
+// browser to that domain as written. The Worker turns that literal path into the app's start page.
+describe("the Access application's own address, /api/*", () => {
+  it.each(["/api/*", "/api/%2A", "/api/*?utm=x"])("GET %s redirects to the app", async (path) => {
+    const res = await anonymous().get(path, { redirect: "manual" });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("set-cookie")).toBeNull();
+  });
+
+  it.each(["POST", "PUT", "DELETE"])("%s /api/* does not redirect", async (method) => {
+    const res = await anonymous()("/api/*", { method, redirect: "manual" });
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBeLessThan(500);
+  });
+
+  it.each(["/api/x*", "/api/*/trips", "/api/**", "/*"])("GET %s is not treated as that address", async (path) => {
+    const res = await anonymous().get(path, { redirect: "manual" });
+    expect(res.headers.get("location")).toBeNull();
+  });
+});
