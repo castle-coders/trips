@@ -13,6 +13,7 @@ Branch tips at gates:
 | Gate | Branch | Tip |
 |---|---|---|
 | 0 | `claude/pwa-hosting` | `baf6009` |
+| 1 | `claude/pwa-shell` | `0790ab5` |
 
 Deferred findings (below the fix threshold, handed to both reviewers in Phase 4):
 
