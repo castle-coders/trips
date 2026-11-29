@@ -190,9 +190,11 @@ interface Props {
   onClose: () => void;
   /** No connection: the fields keep their values and stay editable, but the submit button is off. */
   disabled?: boolean;
+  /** Replaces the built-in line shown while `disabled`. */
+  disabledNote?: string;
 }
 
-export function ItineraryForm({ initial, participants: tripParticipants, onSave, onClose, disabled = false }: Props) {
+export function ItineraryForm({ initial, participants: tripParticipants, onSave, onClose, disabled = false, disabledNote }: Props) {
   const [type, setType] = useState<ItineraryType>(initial?.type || "Flight");
   const [status, setStatus] = useState<typeof STATUSES[number]>(initial?.status || "Pending");
   const [content, setContent] = useState<Record<string, string>>(
@@ -677,7 +679,7 @@ export function ItineraryForm({ initial, participants: tripParticipants, onSave,
         </div>
 
         {disabled && (
-          <p className="mb-3 text-right text-sm text-gray-500">No connection. Your changes are kept.</p>
+          <p className="mb-3 text-right text-sm text-gray-500">{disabledNote ?? "No connection. Your changes are kept."}</p>
         )}
         <div className="flex justify-end gap-3">
           <button

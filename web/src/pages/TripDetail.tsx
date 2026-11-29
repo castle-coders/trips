@@ -83,7 +83,9 @@ function itineraryLabel(item: Itinerary): string {
 
 const LOAD_ERROR = "Failed to load trip";
 // Shown near the submit button of a form that is open while the page is read-only (TDD 11.7).
+// `offline`: the draft stays in the open page. `signin_needed`: Sign in is a full navigation.
 const KEPT_LINE = "No connection. Your changes are kept.";
+const SIGNED_OUT_LINE = "Signed out. Signing in reloads the page, and changes not saved here will be lost.";
 
 /** The last live load of one (trip, user) key, for `autoLoadDecision`. */
 interface LiveLoadRecord {
@@ -117,6 +119,7 @@ export function TripDetail() {
   // Not live, or the data on screen is a saved copy: no write control. Write controls come back
   // when fresh data has loaded, not when the state flips (TDD 11.7).
   const readOnly = isReadOnly(conn, savedAt !== null);
+  const disabledNote = conn === "signin_needed" ? SIGNED_OUT_LINE : KEPT_LINE;
   // The two lists whose read failed on the connection: shown as "could not load", never as empty.
   const [invitesFailed, setInvitesFailed] = useState(false);
   const [usersFailed, setUsersFailed] = useState(false);
@@ -805,7 +808,7 @@ export function TripDetail() {
                 {inviteSending ? "..." : "Create Invite"}
               </button>
             </div>
-            {readOnly && <p className="mt-2 text-sm text-gray-500">{KEPT_LINE}</p>}
+            {readOnly && <p className="mt-2 text-sm text-gray-500">{disabledNote}</p>}
             {inviteMode === "existing" && usersFailed && allUsers.length === 0 && (
               <p className="mt-2 text-sm text-red-600">Could not load users.</p>
             )}
@@ -979,10 +982,17 @@ export function TripDetail() {
                                 const seq = loadSeq.current;
                                 await participantsApi.remove(tripId, p.id);
                                 if (p.userId !== null && p.userId === userId) {
-                                  // The user gave up their own access: nothing of the trip stays here.
+                                  // The saved copy was made with this row, so it goes first.
                                   if (userId) await offline.deleteBundle(userId, tripId);
                                   void refresh();
-                                  navigate("/");
+                                  if (user?.role !== "admin") {
+                                    // The user gave up their own access: nothing of the trip stays here.
+                                    navigate("/");
+                                    return;
+                                  }
+                                  // An admin keeps access to every trip: stay, and show what the API
+                                  // returns now, which is what is written through.
+                                  if (mounted.current) await loadRef.current(true);
                                   return;
                                 }
                                 if (answeredUnderOlderLoad(seq)) return;
@@ -1145,6 +1155,7 @@ export function TripDetail() {
         <EditTripModal
           trip={trip}
           disabled={readOnly}
+          disabledNote={disabledNote}
           onSave={handleSaveTrip}
           onClose={() => setEditingTrip(false)}
         />
@@ -1152,6 +1163,7 @@ export function TripDetail() {
       {mayEdit && (addingItem || editingItem) && (
         <ItineraryForm
           disabled={readOnly}
+          disabledNote={disabledNote}
           initial={editingItem || undefined}
           participants={participants}
           onSave={handleSaveItem}

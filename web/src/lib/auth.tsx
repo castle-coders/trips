@@ -124,6 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   /** Dev only: a failed start clears the dev email and shows the dev login again. */
   const devLoginFailed = useCallback(() => {
+    if (!import.meta.env.DEV) return;
     localStorage.removeItem(DEV_EMAIL_KEY);
     setDevLoginError("Sign-in failed — is the API running with DEV_MODE=true?");
     setDevLoginPending(true);
@@ -172,7 +173,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       redirectingRef.current = false;
       endingRef.current = false;
       setSigningOut(false);
-      void fetchMeRef.current("start");
+      void fetchMeRef.current(statusRef.current === "loading" ? "start" : "probe");
     }, LOGOUT_NAV_TIMEOUT_MS);
   }, []);
 
@@ -406,10 +407,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const endForLink = useCallback(async () => {
     // The gate stays set on success: the page navigates next, and a full navigation resets it.
     endingRef.current = true;
+    setSigningOut(true);
     try {
+      // A check already in flight must not write the owner back after the wipe.
+      await flightRef.current?.promise.catch(() => undefined);
       await offline.wipe();
     } catch (err) {
       endingRef.current = false;
+      setSigningOut(false);
       throw err;
     }
     // As for a logout: a page restored from the back/forward cache, or a navigation that never

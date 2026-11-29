@@ -6,6 +6,7 @@ import { useConnection, getConnectionState } from "../lib/offline/connection";
 import { useOffline } from "../lib/offline/offlineContext";
 import type { Trip } from "../lib/types";
 import { TripCard } from "../components/TripCard";
+import { InstallCard } from "../components/InstallCard";
 import { useAuth } from "../lib/auth";
 import { autoLoadDecision, type LiveLoadOutcome } from "../lib/offline/pageRules";
 
@@ -287,6 +288,8 @@ export function Dashboard() {
           </button>
         </form>
       )}
+
+      <InstallCard />
 
       {(!loading || noSavedCopy) && trips.length > 0 && (
         <div className="mb-6 flex gap-1 border-b border-gray-200">

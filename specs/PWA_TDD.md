@@ -379,11 +379,13 @@ export const INSTALLED: boolean = detectInstalled();
 
 Under `import.meta.env.DEV` only, `localStorage.dev_force_installed === "1"` also returns true. The branch is removed from production builds.
 
+*Amended 2026-11-29 (PWA swarm, Gate 4).* `INSTALLED` stays a constant, so a page that changes display mode without a reload would keep the wrong value. Desktop Chrome and Edge do exactly that at install: they move the tab into the new app window. `initInstallCapture()` therefore listens for a change of `(display-mode: standalone)` and reloads the page once when the new value differs from `INSTALLED` (`shouldReloadForDisplayMode` in `install.ts`). It happens only on a change event, never at load, so it cannot loop and the dev override is unaffected. It does not happen while the window is in fullscreen: an installed app's window in fullscreen reports `display-mode: fullscreen`, the same fact that keeps `detectInstalled()` from testing for it, and reloading there would run the app as a tab. This is the one place the app reloads itself.
+
 Only `index.ts`, `OfflineProvider.tsx`, `auth.tsx` and `install.ts` read `INSTALLED`. Plain modules take `installed` as a parameter, so tests choose it.
 
 ### 6.2 Flags
 
-`web/src/lib/offline/flags.ts` wraps four `localStorage` keys. Every access is in `try`/`catch`: with storage blocked, reads return the default and writes do nothing.
+`web/src/lib/offline/flags.ts` wraps five `localStorage` keys (four in the table below, and `offline_wipe_pending` from 7.5). `offline_signout_pending` holds `"1"` or the time of the last trip to the logout (10.1), and `offline_auto_signin_at` holds a time or `signed_out`. Every access is in `try`/`catch`: with storage blocked, reads return the default and writes do nothing.
 
 | Key | Value | Written | Read |
 |---|---|---|---|
@@ -928,6 +930,8 @@ Both reviewers refused the gate. The rules below replace the text of 11.2 to 11.
 
 **Tests.** `pageRules.ts` is plain and has a test file. No test renders React.
 
+**Gate 4 additions.** The account-link flow's `endForLink()` sets `signingOut`, waits for a session check in flight and then wipes, so neither that check nor a running sync can write the store back. The 10 second release after a logout navigation passes `start` only while `status` is `loading`. The `storage` listener also reacts to `offline_signout_pending`, so a second tab learns of a sign-out when no installed app has set the owner mirror. An admin who removes their own participant row stays on the trip page. A form that is disabled because sign-in is needed says "Signed out. Signing in reloads the page, and changes not saved here will be lost.", not that the changes are kept. The Account page keeps its install section after the browser's dialog was dismissed ("Use your browser's install menu to install Trips."), and says so when a wipe is still pending.
+
 ## 12. Security Design
 
 - **The tab cannot store.** The tab column of 8.4 has no path to `putBundle` or `setOwner`, and the lint rule keeps pages from importing the store directly. `facade.test.ts` asserts that `indexedDB.open` is never called.
@@ -955,9 +959,13 @@ Both reviewers refused the gate. The rules below replace the text of 11.2 to 11.
 | `connection.test.ts` | Each outcome's state. Listeners fire on change only. |
 | `session.test.ts` | One case per row of 10.1, for installed and for tab. Different user: wiped before the promise resolves. Bundles without an owner: wiped. Sync older than 30 days: wiped. Tab with a matching mirror: store untouched. Tab with no mirror: store never opened. Pending sign-out: unreachable gives `signed_out`, anything else gives `logout_redirect` and clears the flag. `endSession` both ways. `claimAutoSignIn`: true the first time, false within 5 minutes, true after, false when the browser reports no connection. `clearAutoSignIn` resets it. |
 
-No test renders React and none loads the worker. The banner, the screens, read-only mode and the install card are checked by hand with the steps in 13.1.
+*Amended 2026-11-29 (Gate 4).* The table above is the first plan. The suite as built has 14 files: `api`, `authDecision`, `connection`, `facade`, `flags`, `harness`, `install`, `offlineSet`, `pageRules`, `session`, `store`, `sw`, `sync`, `syncSchedule`. `sw.test.ts` loads `src/sw.ts` with a fake Workbox and checks its routing.
+
+No test renders React. The banner, the screens, read-only mode and the install card are checked by hand with the steps in 13.1.
 
 ### 13.1 Acceptance mapping
+
+*Amended 2026-11-29 (Gate 4).* The table below is the first plan and its test names are out of date. The mapping as built, one row per criterion with the exact test titles, is in `specs/PWA_DEVICE_CHECKLIST.md` (its last section), next to the manual steps. Criterion 23 is covered in three tested parts (`authDecision.test.ts`: which reasons may sign in; `syncSchedule.test.ts`: the foreground rule; `session.test.ts`: the 5 minute guard); that `auth.tsx` and `OfflineProvider.tsx` pass the right reason is checked by reading and by the reviewers' scratch render of the real providers.
 
 One row per criterion in FDD 10. "Automated" rows run in `npm test`. "Manual" rows are done on a deployed build unless they say local.
 

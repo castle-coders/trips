@@ -5,6 +5,7 @@ import type { MeResponse } from "../src/lib/api";
 import { reportOutcome } from "../src/lib/offline/connection";
 import {
   AUTO_SIGNIN_GAP_MS,
+  FOREGROUND_AWAY_MS,
   MAX_AGE_DAYS,
   SIGNOUT_RETRY_MS,
   claimAutoSignIn,
@@ -927,6 +928,13 @@ describe("store failures", () => {
 describe("claimAutoSignIn", () => {
   const KEY = "offline_auto_signin_at";
   const at = (ms: number) => new Date(NOW.getTime() + ms);
+
+  it("pins the documented constants to literal values", () => {
+    expect(AUTO_SIGNIN_GAP_MS).toBe(300_000);
+    expect(FOREGROUND_AWAY_MS).toBe(900_000);
+    expect(MAX_AGE_DAYS).toBe(30);
+    expect(SIGNOUT_RETRY_MS).toBe(60_000);
+  });
 
   it("is true the first time and false within 5 minutes", () => {
     expect(claimAutoSignIn(NOW)).toBe(true);

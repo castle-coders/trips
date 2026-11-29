@@ -16,6 +16,7 @@ import { autoLoadDecision, type LiveLoadOutcome } from "../lib/offline/pageRules
 import type { OAuthGrant } from "../lib/types";
 import { Link } from "react-router-dom";
 import { useConnection } from "../lib/offline/connection";
+import { OfflineSection } from "../components/OfflineSection";
 
 export function Account() {
   const { refreshUser, logout, signingOut, endForLink, pendingLink, confirmLink, cancelLink, linkResult, clearLinkResult } = useAuth();
@@ -275,7 +276,7 @@ export function Account() {
     return (
       <div className="mx-auto max-w-lg px-4 py-6 sm:px-6 sm:py-10">
         {header}
-        {/* OfflineSection goes here (install target). */}
+        <OfflineSection />
         <p className="mb-8 text-sm text-gray-500">The rest of this page needs a connection.</p>
         {signOutSection}
       </div>
@@ -494,7 +495,7 @@ export function Account() {
         {grantsMsg && <p className="mt-3 text-sm text-green-600">{grantsMsg}</p>}
       </section>
 
-      {/* OfflineSection goes here (install target), before Sign Out. */}
+      <OfflineSection />
 
       {signOutSection}
     </div>

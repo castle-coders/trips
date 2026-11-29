@@ -25,7 +25,7 @@ describe("constants", () => {
     expect(STALE_SYNC_MS).toBe(15 * 60_000);
     expect(MIN_SYNC_GAP_MS).toBe(25_000);
     expect(MISMATCH_LIMIT).toBe(2);
-    expect(FOREGROUND_AWAY_MS).toBeGreaterThan(0);
+    expect(FOREGROUND_AWAY_MS).toBe(15 * 60_000);
   });
 });
 

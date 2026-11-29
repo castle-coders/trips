@@ -30,6 +30,8 @@ function sameIds(a: ReadonlySet<string>, b: readonly string[]): boolean {
 
 /** The localStorage key the store's owner is mirrored under (flags.ts). Another window's change fires `storage`. */
 const OWNER_MIRROR_KEY = "offline_owner_id";
+/** The pending sign-out flag (flags.ts). Set by a sign-out in another window, with or without an installed app. */
+const SIGNOUT_PENDING_KEY = "offline_signout_pending";
 
 export function OfflineProvider({ children }: { children: ReactNode }) {
   const { user, refreshUser, signingOut, status: authStatus } = useAuth();
@@ -366,7 +368,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   // Row: another window changed the store's owner (a user switch, a sign-out). Installed app and tab.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== OWNER_MIRROR_KEY && event.key !== null) return;
+      if (event.key !== OWNER_MIRROR_KEY && event.key !== SIGNOUT_PENDING_KEY && event.key !== null) return;
       if (endingRef.current) return;
       void refreshUser("probe");
     };

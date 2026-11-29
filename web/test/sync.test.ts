@@ -107,15 +107,31 @@ describe("fullSync: stored data", () => {
 
   it("downgrade: a Viewer-shaped itinerary without confirmationNumber is not merged with an older bundle", async () => {
     await seedOwner();
-    await oldBundle("a");
-    const viewer = buildItinerary({ id: "i-new", tripId: "a" }) as Partial<Itinerary>;
+    const old = {
+      id: "a",
+      trip: trip("a", { name: "OLD" }),
+      participants: [],
+      itineraries: [
+        buildItinerary({
+          id: "same-id",
+          tripId: "a",
+          confirmationNumber: "OLD-0001",
+          content: { title: "Old", travelers: [{ ticketNumber: "OLD-TKT" }] } as unknown as Itinerary["content"],
+        }),
+      ],
+      syncedAt: "2026-06-01T00:00:00.000Z",
+    };
+    expect(await store.putBundle(OWNER, old)).toBe(true);
+    const viewer = buildItinerary({ id: "same-id", tripId: "a" }) as Partial<Itinerary>;
     delete viewer.confirmationNumber;
     const { api } = fakeApi([trip("a")], { itins: async () => [viewer as Itinerary] });
     await fullSync(OWNER, deps(api));
     const b = await store.getBundle(OWNER, "a");
     expect(b!.itineraries).toEqual([viewer]);
     expect("confirmationNumber" in b!.itineraries[0]).toBe(false);
-    expect(JSON.stringify(b)).not.toContain("OLD-0001");
+    const json = JSON.stringify(b);
+    expect(json).not.toContain("OLD-0001");
+    expect(json).not.toContain("OLD-TKT");
   });
 
   it("removes a trip that is missing from the new list", async () => {
@@ -170,24 +186,24 @@ describe("fullSync: per-trip failures", () => {
     expect((await store.getStatus()).sync!.complete).toBe(true);
   });
 
-  it("network failure, timeout and 503 keep the old bundle while the others update", async () => {
+  it("network failure, timeout and 503 keep the old bundle while the others update (more failures than workers)", async () => {
     await seedOwner();
-    const old = await Promise.all(["n", "t", "s"].map(oldBundle));
-    const errs: Record<string, unknown> = {
-      n: apiError("network"),
-      t: apiError("timeout"),
-      s: apiError("http", 503),
-    };
-    const { api } = fakeApi([trip("n"), trip("t"), trip("s"), trip("ok")], {
+    const failIds = ["n1", "t1", "s1", "n2", "t2", "s2", "n3"];
+    expect(failIds.length).toBeGreaterThan(SYNC_CONCURRENCY + 1);
+    const old = await Promise.all(failIds.map(oldBundle));
+    const errFor = (id: string) =>
+      id.startsWith("n") ? apiError("network") : id.startsWith("t") ? apiError("timeout") : apiError("http", 503);
+    const healthy = ["ok1", "ok2", "ok3", "ok4", "ok5"];
+    const { api } = fakeApi([...failIds, ...healthy].map((id) => trip(id)), {
       parts: async (id) => {
-        if (id in errs) throw errs[id];
+        if (failIds.includes(id)) throw errFor(id);
         return [];
       },
     });
     const r = await fullSync(OWNER, deps(api));
-    expect(r).toEqual({ status: "ok", saved: 1, failed: 3 });
+    expect(r).toEqual({ status: "ok", saved: healthy.length, failed: failIds.length });
     for (const b of old) expect(await store.getBundle(OWNER, b.id)).toEqual(b);
-    expect((await store.getBundle(OWNER, "ok"))!.syncedAt).toBe(NOW.toISOString());
+    for (const id of healthy) expect((await store.getBundle(OWNER, id))!.syncedAt).toBe(NOW.toISOString());
     expect((await store.getStatus()).sync).toEqual({ at: NOW.toISOString(), complete: false });
   });
 });

@@ -7,9 +7,11 @@ interface Props {
   onClose: () => void;
   /** No connection: the fields keep their values and stay editable, but Save is off. */
   disabled?: boolean;
+  /** Replaces the built-in line shown while `disabled`. */
+  disabledNote?: string;
 }
 
-export function EditTripModal({ trip, onSave, onClose, disabled = false }: Props) {
+export function EditTripModal({ trip, onSave, onClose, disabled = false, disabledNote }: Props) {
   const [form, setForm] = useState({
     name: trip.name,
     destination: trip.destination || "",
@@ -126,7 +128,7 @@ export function EditTripModal({ trip, onSave, onClose, disabled = false }: Props
           </label>
         </div>
         {disabled && (
-          <p className="mt-4 text-right text-sm text-gray-500">No connection. Your changes are kept.</p>
+          <p className="mt-4 text-right text-sm text-gray-500">{disabledNote ?? "No connection. Your changes are kept."}</p>
         )}
         <div className="mt-5 flex justify-end gap-3">
           <button
