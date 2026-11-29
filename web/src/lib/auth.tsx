@@ -1,8 +1,39 @@
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
 import type { ReactNode } from "react";
-import { DEV_EMAIL_KEY, LINK_TOKEN_KEY, LINK_TOKEN_EXPIRES_KEY, account, type LinkPreview } from "./api";
+import { ApiError, DEV_EMAIL_KEY, LINK_TOKEN_KEY, LINK_TOKEN_EXPIRES_KEY, account, type LinkPreview } from "./api";
+import { signIn } from "./signIn";
 
 const CF_LOGOUT_URL = "/cdn-cgi/access/logout";
+
+/** sessionStorage key: time in ms of the last automatic sign-in attempt. */
+const AUTO_SIGNIN_AT_KEY = "auto_signin_at";
+const AUTO_SIGNIN_GAP_MS = 5 * 60_000;
+
+/**
+ * True when an automatic sign-in may start now, and records the attempt.
+ * One attempt in 5 minutes, so a login that is closed or fails does not loop.
+ * If the attempt cannot be read or recorded there is no guard against a loop, so the answer is false.
+ */
+function claimAutoSignIn(now: number): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(AUTO_SIGNIN_AT_KEY));
+    // `last <= now`: a stamp from the future (the clock moved back) does not block.
+    if (Number.isFinite(last) && last > 0 && last <= now && now - last < AUTO_SIGNIN_GAP_MS) return false;
+    sessionStorage.setItem(AUTO_SIGNIN_AT_KEY, String(now));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A successful sign-in ends the wait, so the next lost session gets its automatic attempt. */
+function clearAutoSignIn(): void {
+  try {
+    sessionStorage.removeItem(AUTO_SIGNIN_AT_KEY);
+  } catch {
+    // nothing to clear
+  }
+}
 
 export interface AuthUser {
   id: string;
@@ -44,13 +75,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const clearLinkResult = useCallback(() => setLinkResult(null), []);
 
-  const fetchMe = useCallback(async () => {
+  // `atStart` is true only for the mount effect: the one call that may go to the Access login.
+  const loadMe = useCallback(async (atStart: boolean) => {
     if (import.meta.env.DEV && !localStorage.getItem(DEV_EMAIL_KEY)) {
       setLoading(false);
       return;
     }
     try {
       const me = await account.getMe();
+      clearAutoSignIn();
       setUser(me);
 
       // Check for pending account link token
@@ -86,17 +119,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           localStorage.removeItem(LINK_TOKEN_EXPIRES_KEY);
         }
       }
-    } catch {
+    } catch (err) {
       setUser(null);
       if (import.meta.env.DEV) {
         localStorage.removeItem(DEV_EMAIL_KEY);
         setDevLoginError("Sign-in failed — is the API running with DEV_MODE=true?");
         setDevLoginPending(true);
+      } else if (
+        atStart &&
+        err instanceof ApiError &&
+        err.kind === "access_redirect" &&
+        claimAutoSignIn(Date.now())
+      ) {
+        // No Access session: the app's files loaded without one. A 401 is kind "http" and never comes here.
+        signIn();
       }
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const fetchMe = useCallback(() => loadMe(false), [loadMe]);
 
   const confirmLink = useCallback(async () => {
     if (!pendingLink) return;
@@ -120,8 +163,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    fetchMe();
-  }, [fetchMe]);
+    loadMe(true);
+  }, [loadMe]);
 
   const devLogin = useCallback((email: string) => {
     localStorage.setItem(DEV_EMAIL_KEY, email);
