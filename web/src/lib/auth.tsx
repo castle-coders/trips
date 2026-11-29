@@ -180,7 +180,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setDevLoginPending(true);
       return;
     }
-    window.location.href = CF_LOGOUT_URL;
+    // `returnTo` brings the browser back to the app. Without it Access shows its own login page,
+    // and a login there has no page to return to, so it ends on the Access application's domain
+    // as written ("/api/*"). Back in the app, the start finds no session and goes to the login
+    // through signIn(), which does carry a return address.
+    const returnTo = encodeURIComponent(`${window.location.origin}/`);
+    window.location.href = `${CF_LOGOUT_URL}?returnTo=${returnTo}`;
   };
 
   return (
