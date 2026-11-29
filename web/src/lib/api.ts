@@ -12,6 +12,7 @@ import type {
   AuditEntityQuery,
   AdminAuditQuery,
 } from "./types";
+import { reportOutcome } from "./offline/connection";
 
 const BASE = "/api";
 
@@ -19,10 +20,12 @@ export const DEV_EMAIL_KEY = "dev_user_email";
 
 /**
  * Why a request failed.
+ * - `network`: `fetch` rejected, so nothing answered.
+ * - `timeout`: a read got no complete answer within READ_TIMEOUT_MS.
  * - `access_redirect`: Cloudflare Access answered with its login redirect, so there is no session.
  * - `http`: the API answered with a non-2xx status, carried in `status`.
  */
-export type ApiFailure = "access_redirect" | "http";
+export type ApiFailure = "network" | "timeout" | "access_redirect" | "http";
 
 export class ApiError extends Error {
   readonly kind: ApiFailure;
@@ -35,32 +38,123 @@ export class ApiError extends Error {
   }
 }
 
+/** How long a read may take before it counts as no connection. Writes have no timeout. */
+export const READ_TIMEOUT_MS = 5000;
+
+/** Network failure, read timeout, or a 5xx answer. */
+export function isUnreachable(e: unknown): boolean {
+  if (!(e instanceof ApiError)) return false;
+  if (e.kind === "network" || e.kind === "timeout") return true;
+  return e.kind === "http" && e.status !== undefined && e.status >= 500 && e.status <= 599;
+}
+
+export function isAccessRedirect(e: unknown): boolean {
+  return e instanceof ApiError && e.kind === "access_redirect";
+}
+
+/** Either of the above: request() has already moved the connection state. */
+export function isConnectionChange(e: unknown): boolean {
+  return isUnreachable(e) || isAccessRedirect(e);
+}
+
+/** A read is a request with no method, or GET. Everything else is a write. */
+function isRead(init?: RequestInit): boolean {
+  return (init?.method ?? "GET").toUpperCase() === "GET";
+}
+
+/**
+ * Sends one API request, classifies the result and reports it to the connection store.
+ *
+ * Reported outcome per result:
+ * - `fetch` rejects, or a read times out: `unreachable` for a read, nothing for a write.
+ * - Access redirect: `signin`, for reads and writes alike.
+ * - 5xx: `unreachable` for a read, nothing for a write.
+ * - Any other status, 401 included: `answer`.
+ *
+ * A failed write never reports `unreachable`: the form shows the error, and the next
+ * read or probe decides the state.
+ */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const devEmail = import.meta.env.DEV ? localStorage.getItem(DEV_EMAIL_KEY) : null;
-  const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    credentials: "include",
-    redirect: "manual",
-    headers: {
-      "Content-Type": "application/json",
-      ...(devEmail ? { "X-Dev-User-Email": devEmail } : {}),
-      ...init?.headers,
-    },
-  });
-  // CF Access redirects to its login page when session expires;
-  // with redirect: "manual" this shows as an opaque redirect instead of a CORS error
-  if (res.type === "opaqueredirect" || res.status === 0) {
-    throw new ApiError("access_redirect", "Unauthorized");
+  const read = isRead(init);
+  const callerSignal = init?.signal ?? undefined;
+
+  // Reads only: one controller that aborts on the timeout or on the caller's own signal.
+  const controller = read ? new AbortController() : undefined;
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onCallerAbort = () => controller?.abort(callerSignal?.reason);
+  if (controller) {
+    if (callerSignal?.aborted) onCallerAbort();
+    else callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, READ_TIMEOUT_MS);
   }
-  if (res.status === 204) return undefined as T;
-  if (res.status === 401) {
-    throw new ApiError("http", "Unauthorized", 401);
+
+  /** Nothing answered, or the answer did not arrive whole. The caller's own abort is passed on as it is. */
+  const noAnswer = (cause: unknown): unknown => {
+    if (!timedOut && callerSignal?.aborted) return cause;
+    if (read) reportOutcome("unreachable");
+    return new ApiError(timedOut ? "timeout" : "network", "No connection");
+  };
+
+  try {
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}${path}`, {
+        ...init,
+        ...(controller ? { signal: controller.signal } : {}),
+        credentials: "include",
+        redirect: "manual",
+        headers: {
+          "Content-Type": "application/json",
+          ...(devEmail ? { "X-Dev-User-Email": devEmail } : {}),
+          ...init?.headers,
+        },
+      });
+    } catch (cause) {
+      throw noAnswer(cause);
+    }
+    // CF Access redirects to its login page when session expires;
+    // with redirect: "manual" this shows as an opaque redirect instead of a CORS error
+    if (res.type === "opaqueredirect" || res.status === 0) {
+      reportOutcome("signin");
+      throw new ApiError("access_redirect", "Unauthorized");
+    }
+    if (res.status === 204) {
+      reportOutcome("answer");
+      return undefined as T;
+    }
+    if (res.status === 401) {
+      reportOutcome("answer");
+      throw new ApiError("http", "Unauthorized", 401);
+    }
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      if (res.status < 500 || res.status > 599) reportOutcome("answer");
+      else if (read) reportOutcome("unreachable");
+      throw new ApiError("http", body.error || `Request failed: ${res.status}`, res.status);
+    }
+    let data: T;
+    try {
+      // Awaited here so the read timeout also covers the body.
+      data = await res.json();
+    } catch (cause) {
+      // The API answered, but not with JSON: still an answer, and the error is passed on as before.
+      if (cause instanceof SyntaxError) {
+        reportOutcome("answer");
+        throw cause;
+      }
+      throw noAnswer(cause);
+    }
+    reportOutcome("answer");
+    return data;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    callerSignal?.removeEventListener("abort", onCallerAbort);
   }
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new ApiError("http", body.error || `Request failed: ${res.status}`, res.status);
-  }
-  return res.json();
 }
 
 /**

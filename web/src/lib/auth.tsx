@@ -5,7 +5,7 @@ import { signIn } from "./signIn";
 
 const CF_LOGOUT_URL = "/cdn-cgi/access/logout";
 
-/** sessionStorage key: time in ms of the last automatic sign-in attempt. */
+/** localStorage key (not sessionStorage: iOS may not keep one browsing context across the login): time in ms of the last automatic sign-in attempt. */
 const AUTO_SIGNIN_AT_KEY = "auto_signin_at";
 const AUTO_SIGNIN_GAP_MS = 5 * 60_000;
 
@@ -16,10 +16,10 @@ const AUTO_SIGNIN_GAP_MS = 5 * 60_000;
  */
 function claimAutoSignIn(now: number): boolean {
   try {
-    const last = Number(sessionStorage.getItem(AUTO_SIGNIN_AT_KEY));
+    const last = Number(localStorage.getItem(AUTO_SIGNIN_AT_KEY));
     // `last <= now`: a stamp from the future (the clock moved back) does not block.
     if (Number.isFinite(last) && last > 0 && last <= now && now - last < AUTO_SIGNIN_GAP_MS) return false;
-    sessionStorage.setItem(AUTO_SIGNIN_AT_KEY, String(now));
+    localStorage.setItem(AUTO_SIGNIN_AT_KEY, String(now));
     return true;
   } catch {
     return false;
@@ -29,7 +29,7 @@ function claimAutoSignIn(now: number): boolean {
 /** A successful sign-in ends the wait, so the next lost session gets its automatic attempt. */
 function clearAutoSignIn(): void {
   try {
-    sessionStorage.removeItem(AUTO_SIGNIN_AT_KEY);
+    localStorage.removeItem(AUTO_SIGNIN_AT_KEY);
   } catch {
     // nothing to clear
   }
@@ -167,6 +167,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadMe]);
 
   const devLogin = useCallback((email: string) => {
+    if (!import.meta.env.DEV) return;
     localStorage.setItem(DEV_EMAIL_KEY, email);
     setDevLoginError("");
     setDevLoginPending(false);
