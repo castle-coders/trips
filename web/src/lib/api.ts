@@ -12,7 +12,7 @@ import type {
   AuditEntityQuery,
   AdminAuditQuery,
 } from "./types";
-import { reportOutcome } from "./offline/connection";
+import { beginRequest, reportOutcome } from "./offline/connection";
 
 const BASE = "/api";
 
@@ -21,7 +21,7 @@ export const DEV_EMAIL_KEY = "dev_user_email";
 /**
  * Why a request failed.
  * - `network`: `fetch` rejected, so nothing answered.
- * - `timeout`: a read got no complete answer within READ_TIMEOUT_MS.
+ * - `timeout`: a read stalled for READ_TIMEOUT_MS before its headers or before its body.
  * - `access_redirect`: Cloudflare Access answered with its login redirect, so there is no session.
  * - `http`: the API answered with a non-2xx status, carried in `status`.
  */
@@ -38,7 +38,7 @@ export class ApiError extends Error {
   }
 }
 
-/** How long a read may take before it counts as no connection. Writes have no timeout. */
+/** How long a read may stall, before the headers and again before the body, before it counts as no connection. Writes have no timeout. */
 export const READ_TIMEOUT_MS = 5000;
 
 /** Network failure, read timeout, or a 5xx answer. */
@@ -63,21 +63,37 @@ function isRead(init?: RequestInit): boolean {
 }
 
 /**
+ * Options of `request()`.
+ * - `quiet`: a failure of this read (no answer, timeout, 5xx) does not report `unreachable`. Set by the
+ *   wrappers of every read that is not a core read (TDD 11.7). It still times out, still reports
+ *   `answer` and `signin`, and throws the same error. Writes ignore it: they never report `unreachable`.
+ */
+interface RequestOptions {
+  quiet?: boolean;
+}
+
+/** Marks a non-core read: see `RequestOptions.quiet`. */
+const QUIET: RequestOptions = { quiet: true };
+
+/**
  * Sends one API request, classifies the result and reports it to the connection store.
  *
  * Reported outcome per result:
  * - `fetch` rejects, or a read times out: `unreachable` for a read, nothing for a write.
  * - Access redirect: `signin`, for reads and writes alike.
  * - 5xx: `unreachable` for a read, nothing for a write.
+ * - A `quiet` read (non-core, TDD 11.7) reports no `unreachable` in either case above.
  * - Any other status, 401 included: `answer`.
  *
  * A failed write never reports `unreachable`: the form shows the error, and the next
  * read or probe decides the state.
  */
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, opts?: RequestOptions): Promise<T> {
+  const quiet = opts?.quiet === true;
   const devEmail = import.meta.env.DEV ? localStorage.getItem(DEV_EMAIL_KEY) : null;
   const read = isRead(init);
   const callerSignal = init?.signal ?? undefined;
+  const ticket = beginRequest();
 
   // Reads only: one controller that aborts on the timeout or on the caller's own signal.
   const controller = read ? new AbortController() : undefined;
@@ -87,16 +103,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (controller) {
     if (callerSignal?.aborted) onCallerAbort();
     else callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  /** (Re)starts the stall timer: once for the headers, again for the body. Reads only. */
+  const armTimer = () => {
+    if (!controller) return;
+    if (timer !== undefined) clearTimeout(timer);
     timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, READ_TIMEOUT_MS);
-  }
+  };
+  armTimer();
 
   /** Nothing answered, or the answer did not arrive whole. The caller's own abort is passed on as it is. */
   const noAnswer = (cause: unknown): unknown => {
     if (!timedOut && callerSignal?.aborted) return cause;
-    if (read) reportOutcome("unreachable");
+    if (read && !quiet) reportOutcome("unreachable", ticket);
     return new ApiError(timedOut ? "timeout" : "network", "No connection");
   };
 
@@ -117,39 +139,41 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch (cause) {
       throw noAnswer(cause);
     }
+    // Headers arrived: the body gets its own full stall limit.
+    armTimer();
     // CF Access redirects to its login page when session expires;
     // with redirect: "manual" this shows as an opaque redirect instead of a CORS error
     if (res.type === "opaqueredirect" || res.status === 0) {
-      reportOutcome("signin");
+      reportOutcome("signin", ticket);
       throw new ApiError("access_redirect", "Unauthorized");
     }
     if (res.status === 204) {
-      reportOutcome("answer");
+      reportOutcome("answer", ticket);
       return undefined as T;
     }
     if (res.status === 401) {
-      reportOutcome("answer");
+      reportOutcome("answer", ticket);
       throw new ApiError("http", "Unauthorized", 401);
     }
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      if (res.status < 500 || res.status > 599) reportOutcome("answer");
-      else if (read) reportOutcome("unreachable");
+      if (res.status < 500 || res.status > 599) reportOutcome("answer", ticket);
+      else if (read && !quiet) reportOutcome("unreachable", ticket);
       throw new ApiError("http", body.error || `Request failed: ${res.status}`, res.status);
     }
     let data: T;
     try {
-      // Awaited here so the read timeout also covers the body.
+      // Awaited here so the stall limit also covers the body.
       data = await res.json();
     } catch (cause) {
       // The API answered, but not with JSON: still an answer, and the error is passed on as before.
       if (cause instanceof SyntaxError) {
-        reportOutcome("answer");
+        reportOutcome("answer", ticket);
         throw cause;
       }
       throw noAnswer(cause);
     }
-    reportOutcome("answer");
+    reportOutcome("answer", ticket);
     return data;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -174,56 +198,58 @@ function qs(params: object): string {
 // Trips
 export const trips = {
   list: () => request<Trip[]>("/trips"),
-  get: (id: string) => request<Trip>(`/trips/${id}`),
+  get: (id: string) => request<Trip>(`/trips/${encodeURIComponent(id)}`),
   create: (data: Partial<Trip>) =>
     request<Trip>("/trips", { method: "POST", body: JSON.stringify(data) }),
   update: (id: string, data: Partial<Trip>) =>
-    request<Trip>(`/trips/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-  delete: (id: string) => request<void>(`/trips/${id}`, { method: "DELETE" }),
+    request<Trip>(`/trips/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }),
+  delete: (id: string) => request<void>(`/trips/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 // Participants
 export const participants = {
-  list: (tripId: string) => request<Participant[]>(`/trips/${tripId}/participants`),
+  list: (tripId: string) => request<Participant[]>(`/trips/${encodeURIComponent(tripId)}/participants`),
   create: (tripId: string, data: Partial<Participant>) =>
-    request<Participant>(`/trips/${tripId}/participants`, {
+    request<Participant>(`/trips/${encodeURIComponent(tripId)}/participants`, {
       method: "POST",
       body: JSON.stringify(data),
     }),
   update: (tripId: string, participantId: string, data: Partial<Participant>) =>
-    request<Participant>(`/trips/${tripId}/participants/${participantId}`, {
+    request<Participant>(`/trips/${encodeURIComponent(tripId)}/participants/${encodeURIComponent(participantId)}`, {
       method: "PUT",
       body: JSON.stringify(data),
     }),
   remove: (tripId: string, participantId: string) =>
-    request<void>(`/trips/${tripId}/participants/${participantId}`, { method: "DELETE" }),
+    request<void>(`/trips/${encodeURIComponent(tripId)}/participants/${encodeURIComponent(participantId)}`, { method: "DELETE" }),
 };
 
 // Itineraries
 export const itineraries = {
-  list: (tripId: string) => request<Itinerary[]>(`/trips/${tripId}/itineraries`),
-  get: (tripId: string, id: string) => request<Itinerary>(`/trips/${tripId}/itineraries/${id}`),
+  list: (tripId: string) => request<Itinerary[]>(`/trips/${encodeURIComponent(tripId)}/itineraries`),
+  get: (tripId: string, id: string) => request<Itinerary>(`/trips/${encodeURIComponent(tripId)}/itineraries/${encodeURIComponent(id)}`, undefined, QUIET),
   create: (tripId: string, data: Partial<Itinerary>) =>
-    request<Itinerary>(`/trips/${tripId}/itineraries`, {
+    request<Itinerary>(`/trips/${encodeURIComponent(tripId)}/itineraries`, {
       method: "POST",
       body: JSON.stringify(data),
     }),
   update: (tripId: string, id: string, data: Partial<Itinerary>) =>
-    request<Itinerary>(`/trips/${tripId}/itineraries/${id}`, {
+    request<Itinerary>(`/trips/${encodeURIComponent(tripId)}/itineraries/${encodeURIComponent(id)}`, {
       method: "PUT",
       body: JSON.stringify(data),
     }),
   delete: (tripId: string, id: string) =>
-    request<void>(`/trips/${tripId}/itineraries/${id}`, { method: "DELETE" }),
+    request<void>(`/trips/${encodeURIComponent(tripId)}/itineraries/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 // Audit history (Editor or Owner on the trip; the API enforces the role independently)
 export const audit = {
   trip: (tripId: string, q: AuditQuery = {}) =>
-    request<AuditPage>(`/trips/${encodeURIComponent(tripId)}/audit${qs(q)}`),
+    request<AuditPage>(`/trips/${encodeURIComponent(tripId)}/audit${qs(q)}`, undefined, QUIET),
   entity: (tripId: string, entityType: string, entityId: string, q: AuditEntityQuery = {}) =>
     request<AuditPage>(
-      `/trips/${encodeURIComponent(tripId)}/audit/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}${qs(q)}`
+      `/trips/${encodeURIComponent(tripId)}/audit/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}${qs(q)}`,
+      undefined,
+      QUIET
     ),
 };
 
@@ -262,12 +288,12 @@ export const account = {
   consumeLinkToken: (token: string) =>
     request<MeResponse>("/auth/me/link", { method: "POST", body: JSON.stringify({ token }) }),
   removeEmail: (emailId: string) =>
-    request<EmailEntry[]>(`/auth/me/emails/${emailId}`, { method: "DELETE" }),
+    request<EmailEntry[]>(`/auth/me/emails/${encodeURIComponent(emailId)}`, { method: "DELETE" }),
   setPrimaryEmail: (emailId: string) =>
-    request<EmailEntry[]>(`/auth/me/emails/${emailId}/primary`, { method: "PUT" }),
+    request<EmailEntry[]>(`/auth/me/emails/${encodeURIComponent(emailId)}/primary`, { method: "PUT" }),
 
   // Connected apps (OAuth grants). Empty list when OAuth is not configured.
-  listGrants: () => request<OAuthGrant[]>("/auth/me/grants"),
+  listGrants: () => request<OAuthGrant[]>("/auth/me/grants", undefined, QUIET),
   revokeGrant: (grantId: string) =>
     request<void>(`/auth/me/grants/${encodeURIComponent(grantId)}`, { method: "DELETE" }),
 };
@@ -280,7 +306,7 @@ export interface UserSummary {
 }
 
 export const usersApi = {
-  list: () => request<UserSummary[]>("/auth/users"),
+  list: () => request<UserSummary[]>("/auth/users", undefined, QUIET),
 };
 
 // Invites
@@ -305,18 +331,18 @@ export interface InviteInfo {
 }
 
 export const invitesApi = {
-  list: (tripId: string) => request<Invite[]>(`/trips/${tripId}/invites`),
+  list: (tripId: string) => request<Invite[]>(`/trips/${encodeURIComponent(tripId)}/invites`, undefined, QUIET),
   create: (tripId: string, data: { name?: string; participantId?: string }) =>
-    request<Invite>(`/trips/${tripId}/invites`, {
+    request<Invite>(`/trips/${encodeURIComponent(tripId)}/invites`, {
       method: "POST",
       body: JSON.stringify(data),
     }),
   revoke: (tripId: string, inviteId: string) =>
-    request<void>(`/trips/${tripId}/invites/${inviteId}`, { method: "DELETE" }),
-  getInfo: (token: string) => request<InviteInfo>(`/auth/invite/${token}`),
+    request<void>(`/trips/${encodeURIComponent(tripId)}/invites/${encodeURIComponent(inviteId)}`, { method: "DELETE" }),
+  getInfo: (token: string) => request<InviteInfo>(`/auth/invite/${encodeURIComponent(token)}`, undefined, QUIET),
   accept: (token: string) =>
     request<{ user: { id: string; email: string; name: string; role: string } }>(
-      `/auth/invite/${token}/accept`,
+      `/auth/invite/${encodeURIComponent(token)}/accept`,
       { method: "POST" }
     ),
 };
@@ -342,36 +368,36 @@ export interface ServiceIdentity {
 }
 
 export const admin = {
-  listUsers: () => request<AppUser[]>("/admin/users"),
+  listUsers: () => request<AppUser[]>("/admin/users", undefined, QUIET),
   createUser: (data: { email: string; name: string; role?: string }) =>
     request<AppUser>("/admin/users", { method: "POST", body: JSON.stringify(data) }),
   updateUser: (id: string, data: { name?: string; role?: string }) =>
-    request<AppUser>(`/admin/users/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteUser: (id: string) => request<void>(`/admin/users/${id}`, { method: "DELETE" }),
+    request<AppUser>(`/admin/users/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteUser: (id: string) => request<void>(`/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" }),
   mergeUsers: (keepUserId: string, mergeUserId: string) =>
     request<AppUser & { emails: EmailEntry[] }>("/admin/users/merge", {
       method: "POST",
       body: JSON.stringify({ keepUserId, mergeUserId }),
     }),
 
-  listServiceIdentities: () => request<ServiceIdentity[]>("/admin/service-identities"),
+  listServiceIdentities: () => request<ServiceIdentity[]>("/admin/service-identities", undefined, QUIET),
   createServiceIdentity: (data: { cfAccessSubject: string; commonName: string; userId: string }) =>
     request<ServiceIdentity>("/admin/service-identities", {
       method: "POST",
       body: JSON.stringify(data),
     }),
   deleteServiceIdentity: (id: string) =>
-    request<void>(`/admin/service-identities/${id}`, { method: "DELETE" }),
+    request<void>(`/admin/service-identities/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // OAuth grants and clients. Lists are empty when OAuth is not configured;
   // mutations then fail with OAUTH_NOT_CONFIGURED (see oauthErrorMessage).
-  listGrants: () => request<AdminOAuthGrant[]>("/admin/grants"),
+  listGrants: () => request<AdminOAuthGrant[]>("/admin/grants", undefined, QUIET),
   revokeGrant: (userId: string, grantId: string) =>
     request<void>(
       `/admin/grants/${encodeURIComponent(userId)}/${encodeURIComponent(grantId)}`,
       { method: "DELETE" }
     ),
-  listOAuthClients: () => request<OAuthClient[]>("/admin/oauth-clients"),
+  listOAuthClients: () => request<OAuthClient[]>("/admin/oauth-clients", undefined, QUIET),
   createOAuthClient: (data: CreateOAuthClientInput) =>
     request<CreatedOAuthClient>("/admin/oauth-clients", {
       method: "POST",
@@ -381,7 +407,7 @@ export const admin = {
     request<void>(`/admin/oauth-clients/${encodeURIComponent(clientId)}`, { method: "DELETE" }),
 
   // Audit log across all trips and administration events; each event carries requestId.
-  audit: (q: AdminAuditQuery = {}) => request<AuditPage>(`/admin/audit${qs(q)}`),
+  audit: (q: AdminAuditQuery = {}) => request<AuditPage>(`/admin/audit${qs(q)}`, undefined, QUIET),
 };
 
 // OAuth display helpers

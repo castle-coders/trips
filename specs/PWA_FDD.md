@@ -111,7 +111,7 @@ Expenses and documents have no UI in the web app today, so they are not kept. `G
 
 The install icons are the existing logo, `web/public/favicon.png` (366 by 276 px, transparent background), centered on a square canvas. The 192 and 512 px icons keep the transparent background. The maskable icon and the `apple-touch-icon` get a solid `#fafafa` background, because Android crops the first and iOS fills transparency with black, and the maskable one keeps the logo inside the central 80 percent. The icons are generated once and committed under `web/public/icons/`. `favicon.svg` is left over from the Vite template and nothing references it.
 
-Install is offered in two places in a browser tab: as a card on the Dashboard (5.6), and permanently in the Offline section of the Account page. What is offered depends on the platform:
+Install is offered in two places in a browser tab: as a card on the Dashboard (5.6), and permanently in the Offline section of the Account page. (*As built, 2026-11-29:* the browser hands the app one install prompt at a time. Once it has been used or dismissed, the section stays and points to the browser's own install menu until the browser offers a prompt again.) What is offered depends on the platform:
 
 - Chromium browsers: an "Install app" button, shown when the browser fires `beforeinstallprompt`. The browser's own install menu also works.
 - iOS Safari: the two steps, Share then Add to Home Screen.
@@ -240,7 +240,7 @@ At start:
 | `200`, same user as the store's owner, or the store is empty | `live`. The installed app saves the identity and runs a full sync. A browser tab saves nothing. |
 | `200`, a different user | The store is wiped before anything renders, in a browser tab too. Then as above. |
 | Network failure or timeout, in the installed app with a saved identity | `offline`. The app runs as the saved user. |
-| Network failure or timeout, in a browser tab, or in an installed app that has never started with a connection | `offline`. An offline screen with Retry and the banner from 5.6. No trips are shown. |
+| Network failure or timeout, in a browser tab, or in an installed app that has never started with a connection | `offline`. An offline screen with Retry (*as built, 2026-11-29:* without the banner, which is shown only with a user on screen). No trips are shown. |
 | Access redirect | One automatic sign-in attempt (see Session expiry). If that is not allowed or the user backs out: `signin_needed`. The installed app shows saved trips if there are any. Otherwise, and in a browser tab, a sign-in screen. |
 | `401` or `404` from the API | The Access session is valid but the app no longer knows this user. The store is wiped and the app says the account has no access. |
 

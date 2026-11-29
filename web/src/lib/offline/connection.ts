@@ -29,8 +29,27 @@ export function getConnectionState(): ConnectionState {
   return state;
 }
 
-/** Sets the state from the last outcome. Listeners are called only when the state changes. */
-export function reportOutcome(outcome: Outcome): void {
+let lastTicket = 0;
+let answerTicket = 0;
+
+/** A ticket for a request that is starting. Later tickets are larger. */
+export function beginRequest(): number {
+  return ++lastTicket;
+}
+
+/**
+ * Sets the state from the last outcome. Listeners are called only when the state changes.
+ *
+ * `answer` and `signin` always apply. With a ticket they also raise `answerTicket` to the largest
+ * ticket that has reached the server (a `signin` is a reply from the server too). An `unreachable`
+ * with a ticket is ignored only when `ticket < answerTicket`: a request that started later has
+ * already got through, so this older failure says nothing new. An `unreachable` with no ticket
+ * always applies. A wrong `offline` heals at the next probe; a wrong `live` would not.
+ */
+export function reportOutcome(outcome: Outcome, ticket?: number): void {
+  if (outcome !== "unreachable") {
+    if (ticket !== undefined) answerTicket = Math.max(answerTicket, ticket);
+  } else if (ticket !== undefined && ticket < answerTicket) return;
   const next = STATE_FOR[outcome];
   if (next === state) return;
   state = next;

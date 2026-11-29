@@ -20,4 +20,35 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // Pages and components reach trip data only through the `offline` facade.
+    files: ['src/pages/**/*.{ts,tsx}', 'src/components/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '**/offline/store',
+                '**/offline/sync',
+                '**/offline/session',
+                '**/offline/env',
+                '**/offline/store.ts',
+                '**/offline/sync.ts',
+                '**/offline/session.ts',
+                '**/offline/env.ts',
+              ],
+              message: 'Import from the offline facade (lib/offline) instead.',
+            },
+            {
+              group: ['**/offline', '**/offline/index', '**/offline/index.ts'],
+              importNames: ['createOffline'],
+              message: 'Pages and components use the `offline` instance, not createOffline.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 ])

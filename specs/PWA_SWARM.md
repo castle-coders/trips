@@ -2,7 +2,7 @@
 
 Orchestration plan for implementing `specs/PWA_TDD.md`, and the hosting change it depends on (`specs/DEVICE_SESSION_TDD.md` section 4), with the agents in `.claude/agents/pwa-*.md`. The orchestrator is the main Claude Code session. Subagents do not spawn subagents and do not commit. The orchestrator integrates, runs the gate checks, and commits locally. Nothing is pushed, no PR is opened and nothing is deployed during the run. The user ships each branch and reports back at the checkpoints.
 
-Status: running. Log in `specs/PWA_SWARM_LOG.md`.
+Status: Gates 0 to 4 passed. Waiting at Checkpoint C. Log in `specs/PWA_SWARM_LOG.md`.
 
 Not in this plan: device sessions (`specs/DEVICE_SESSION_TDD.md` sections 5 to 13). No device table, no `/api/device` entrance, no `requireMount`.
 

@@ -57,6 +57,18 @@ npm run dev
 
 Open http://localhost:5173. The first registered user is automatically an admin.
 
+The service worker is off under `npm run dev`. To try the offline behavior without it, treat the tab as the installed app: in the browser console run `localStorage.setItem("dev_force_installed", "1")` and reload. The key is read only in development builds (`import.meta.env.DEV`). Stopping the API then makes the app go offline (the dev proxy answers `5xx`, which a read treats as unreachable). Remove the key to go back to a tab.
+
+To run the real worker locally, with the API on port 8787:
+
+```bash
+cd web
+npm run build:offline-dev
+npm run preview                        # http://localhost:4173
+```
+
+`build:offline-dev` sets `NODE_ENV=development` for `vite build`, so the dev login works against the local API. **It writes a development build into `dist/`.** Never run `wrangler pages deploy dist` after it without `npm run build` first; the CI workflow always builds fresh. Stop the preview server to see the offline shell. Afterwards, in the browser's developer tools (Application), unregister the worker and clear the site's storage for `localhost:4173`.
+
 ### Testing
 
 The API tests run with Vitest inside the Workers runtime (workerd), through `@cloudflare/vitest-pool-workers`. The config is `api/vitest.config.mts`.
@@ -75,6 +87,16 @@ npm run check:audit                    # audit_events must stay append-only
 ```
 
 `check:audit` runs `api/scripts/check-audit-append-only.sh`, a textual scan of `api/src` and `api/drizzle` that fails on any `UPDATE`, `DELETE`, `DROP TABLE` or `TRUNCATE` against `audit_events`, in SQL or through Drizzle. The API deploy workflow runs the same script as its first step after `npm ci`, before the secrets are validated. The test harness under `api/test` is not scanned.
+
+The web tests run with Vitest in Node, with `fake-indexeddb`. The config is `web/vitest.config.ts`.
+
+```bash
+cd web
+npm test                               # run the test suite
+npx tsc --noEmit -p test/tsconfig.json # typecheck the tests
+```
+
+The suite covers the pure rules of the offline app: offline set selection, the store, sync, the session and sign-out rules, the connection state, the API client's failure kinds, the banner and screen rules, the install option and display-mode detection, the flags, and the service worker's request filter (against a fake Workbox). Nothing renders React, and nothing runs in a real browser, on a device or against Cloudflare Access. Install, the service worker's precache and fallback, `_headers`, the Access round trip and the read-only screens are checked by hand with [`specs/PWA_DEVICE_CHECKLIST.md`](specs/PWA_DEVICE_CHECKLIST.md), which ends with a table from each acceptance criterion in `specs/PWA_FDD.md` section 10 to its tests and steps. `npm test` in `web/` is not run by CI.
 
 ## Roles & Permissions
 
@@ -153,6 +175,24 @@ This also applies when a non-admin requests a trip id that does not exist. The l
 **`POST /admin/users/merge` returns `500` on unexpected failure.** It used to return `404` with the internal error text for any failure. Now `404` `{"error":"User not found"}` means exactly that one of the two users does not exist; anything else is `500` `{"error":"Internal server error"}`, with the detail logged on the server only. `400` for merging a user with themselves is unchanged.
 
 Two new migrations, `0011_audit_events.sql` and `0012_audit_client_name.sql`, must be applied before the new code runs. The deploy workflow's **Run Migrations** step does this (`wrangler d1 migrations apply trips-db --remote`); locally, run `npm run db:migrate:local`. The table starts empty and the old code ignores it, so the migrations can go out ahead of the deploy.
+
+### Rollout notes: offline app
+
+The offline app (see [Offline app](#offline-app)) changes how the web app signs in, and what a device keeps. The API gains one route and no migration.
+
+- **Sign-in goes through `/api/auth/login`.** `GET /auth/login?next=<path>` answers `302` to `next` with `Cache-Control: no-store`. It is behind Access, so reaching it forces the login, and the browser comes back to `next`. `next` must be a path on this app of at most 512 characters; anything else (another origin, a backslash, `//`, a percent escape, a `.` or `..` segment, `/api` or a path under it) is answered with `/`. The Worker also answers `GET /api/*` (that literal path, which Access uses as the return address when it has no page to go back to) with `302` to `/`.
+- **The app's files are public.** Only `/api/*` is behind Access, so a page load no longer meets the login. See [Cloudflare Access configuration](#cloudflare-access-configuration) and the order of the change under [For operators](#for-operators).
+- **The installed app keeps trips on the device.** Nothing is saved until a user installs the app. The first launch after the update in an installed app is a normal start with a connection: it saves the offline set without asking.
+- **First launch after the update.** A tab or an installed copy of an earlier build loads the new build at its next launch with a connection (navigations go to the network first), and the new offline shell is ready once that launch has finished loading. A signed-out visit goes to the Access login by itself, at most once in 5 minutes, and returns to the same page; backing out shows "Signed out" with a Sign in button. The page's fonts are now served from the app itself, with no Google requests.
+
+Behavior a user with a good connection will notice:
+
+- A tab or the app brought back after at least 15 minutes with an expired session goes to the login by itself.
+- Sign out reads "Signing out...", then returns to the app's own "Signed out" screen. Other windows sign out too.
+- Dashboard: Account and Admin open without a full page reload. A failed load shows its error with Retry. The install card appears where the browser allows install. The installed app marks saved trips "Available offline".
+- Trip page: a failed reload shows its error with Retry above the content. "Could not load pending invites." and "Could not load users." replace lists that used to look empty. Changing your own role reloads the page.
+- A failed read says "No connection". A read that gets no response headers in 5 seconds fails. A server error (`5xx`) on the sign-in check, the trip list, a trip, its participants or its itineraries puts the app in the read-only "Offline" state, with the banner, until a check succeeds (up to 30 seconds).
+- Losing the connection or the session while using the app shows the banner and hides the write controls. Open forms stay open with Save disabled.
 
 ## Activity history
 
@@ -397,6 +437,72 @@ The dev header works only when `DEV_MODE` is set and the email is already in the
 
 The local D1, `OAUTH_KV` and rate limiters are simulated by `wrangler dev`. The dev proxy also rewrites `localhost` origins inside response headers such as `Location` and the `resource_metadata` pointer, so when you register a test client by hand, use `http://127.0.0.1:<port>/...` redirect URIs. The port in step 1 can be any free port, as long as the Access redirect URL, `MCP_PUBLIC_URL`, `--port` and `--local-upstream` all use the same one.
 
+## Offline app
+
+Trips can be installed as an app. The installed app keeps a copy of your current and upcoming trips on the device, and with no connection it still opens and shows them: header, participants and the full itinerary. Offline is read-only. Editing needs a connection.
+
+### For users
+
+**Install.**
+
+- **iPhone and iPad (Safari).** Open the site, tap Share, then Add to Home Screen. The Dashboard shows the same two steps in a card, with a "Got it" button.
+- **Android (Chrome).** Use the "Install app" button on the Dashboard card or on the Account page, or the browser's menu (Install app or Add to Home screen).
+- **Desktop Chrome or Edge.** Use the "Install app" button, or the install icon in the address bar. The tab moves into the new app window, and the app reloads itself once at that moment so that it starts saving trips.
+
+Install is offered only in a browser tab, and only where the browser allows it. "Not now" and "Got it" hide the card in that browser; the Account page, under Offline, keeps the install button, or points to the browser's install menu once the browser has used up its prompt. The card says "Open your trips without a connection. Install Trips and it keeps your current and upcoming trips on this device."
+
+**Where trips are saved.** Only in the installed app. It never asks and has no switch: its first start with a connection saves your trips. A browser tab saves no trips and no identity, so on a shared or borrowed browser a tab keeps nothing. Installing is the consent.
+
+**Which trips.** The trips you can see that have no end date or ended no more than 3 days ago (by the device's calendar), at most 50: trips with a start date first, by start date, then trips without one. An admin's device keeps every trip that has not ended. A trip card shows "Available offline" when its copy is saved, and a trip page shows "Saved {time}" under the dates when it is showing a saved copy.
+
+**How they stay current.** The installed app syncs when it starts with a connection, when the connection returns, when it comes back to the foreground after 15 minutes, when you open a trip, after you save a change, and when you press "Sync now" on the Account page. It does not sync while closed, so a saved copy is as new as the last time the app was open with a connection. A device that has not synced for 30 days is emptied at the next start. Being removed from a trip, or being made a Viewer, reaches a device only at its next sync.
+
+**What is stored.** Plain, unencrypted records in the browser profile, protected only by the device's own account and encryption. For Editors and Owners they include confirmation numbers, ticket numbers, addresses and license plates. Viewers' copies have none. Invites, activity history, the user list and admin data are never saved.
+
+**What works without a connection.** The installed app opens, shows the Dashboard (Upcoming and Past trips that are saved; Past lists only trips that ended in the last 3 days, because the store keeps nothing older, and shows "Older trips need a connection.") and each saved trip, read-only: no "+ New Trip", no edit, delete or participant controls, no "+ Add Item", no History buttons, no Activity section, no invite controls. The Account page shows the Offline section: the number of saved trips, the last sync, whether storage is persistent, and a line that signing out removes the saved trips. "Sync now" appears only with a connection.
+
+**What does not.** Admin, invitations and the rest of the Account page need a connection ("A connection is needed to open this page." with a "Go to trips" link). Maps and provider links need a connection. A trip that is not saved shows "This trip isn't saved on this device. Connect to open it." in the installed app and "A connection is needed to open this trip." in a tab. In a tab with no connection, the app shows the "You're offline" screen with Retry and no trips.
+
+**Banners and screens.** A banner sits at the top of every page while the app is not live, with a Retry or Sign in button:
+
+| Banner | Where | Meaning |
+|---|---|---|
+| Offline. Trips are saved only in the installed app. | Browser tab | No connection. A tab has no saved trips. |
+| Offline. Showing trips saved {time}. | Installed app | No connection, or the server is failing. You are reading saved copies, last synced at {time}. |
+| Offline. No trips are saved on this device. | Installed app | No connection and nothing is saved yet. |
+| Offline. | Installed app | No connection; what is saved is not known yet. |
+| Signed out. Showing trips saved {time}. | Installed app | The session expired. Saved trips stay readable. "Sign in" renews it. |
+| Signed out. | Either | The session expired and nothing is saved, or this is a tab. |
+
+The app checks again by itself when the browser reports a connection, when you return to it, and every 30 seconds while it is visible, so the banner goes away within about 30 seconds of the connection returning. A read that gets no answer in 5 seconds counts as no connection, and so does a server error (`5xx`) on the sign-in check, the trip list, a trip, its participants or its itineraries. While the banner shows, write controls are hidden; a form that was already open stays open, with its contents, and its Save button is off with "No connection. Your changes are kept."
+
+Full-page screens: "You're offline" (A connection is needed to open Trips.) with Retry; "Signed out" (Sign in to open your trips.) with Sign in; "No access" (This account does not have access to Trips.) with Sign out; "Something went wrong" (Trips could not be opened. Try again.) with Retry.
+
+**Signing in again.** The app's files load without a session. When you open the app, or bring it back after at least 15 minutes, with a connection and an expired session, it goes to the Access login by itself, at most once in 5 minutes, and returns to the same page. It never does that while you are reading. If you back out of the login, you land on "Signed out" and the saved trips stay readable; press "Sign in" to try again. On an iPhone, the installed app signs in separately from Safari, because the two do not share storage. On Chromium, a tab and the installed app share the saved trips and the session.
+
+**Signing out.** "Sign out" reads "Signing out..." and removes the saved trips and the saved identity from the device first, then ends the Access session and returns to the app's own "Signed out" screen, which has a Sign in button. The app does not go to the login by itself after an explicit sign-out. Without a connection the trips are removed at once, and the Access session is ended the next time the app opens with a connection. Other windows of the app sign out too, and on Chromium signing out in a tab empties the store of the installed app. Signing in as a different user empties it as well.
+
+### For operators
+
+**Hosting change, in this order.**
+
+1. Deploy the Worker (it has `GET /auth/login`, and answers the literal `GET /api/*` with a redirect to `/`) and the web app. While the "Trips" Access application still covers the whole hostname, both are inert.
+2. Only then change the "Trips" Access application's domain from `<host>` to `<host>/api/*` (see [Cloudflare Access configuration](#cloudflare-access-configuration)).
+
+To roll back, widen the Access application back to `<host>` first, then revert the code. Reverting the code first would leave the previous code running behind an Access application that no longer covers the app's files.
+
+**Nothing may touch the public files.** `/`, `/assets/*`, `/sw.js`, the manifest and the icons must not be challenged or rewritten: no Access application, WAF challenge, Bot Fight Mode, Rocket Loader or injected analytics. The service worker precaches whatever those URLs return. After a deploy, the offline shell is updated on a device only once a launch with a connection has finished loading.
+
+**Headers.** `web/public/_headers` sets, for every path, `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, and `Cache-Control: no-cache` for `/sw.js`. Check with `curl -sI https://<host>/`, `https://<host>/trips/x` and `https://<host>/sw.js`: all three must show the two framing headers. As observed on the deployed site, the zone's Browser Cache TTL replaces the `no-cache` on `/sw.js`, so it answers `Cache-Control: max-age=14400` with edge status `REVALIDATED`. Updates still arrive, because the registration uses `updateViaCache: "none"`, which makes the browser skip its HTTP cache when it checks `/sw.js`. To get `Cache-Control: no-cache` there, set the zone's Browser Cache TTL to "Respect Existing Headers", or add a Cache Rule for `/sw.js`; `curl -sI` then shows `no-cache`. Either result is acceptable.
+
+**Kill switch.** Set `selfDestroying: true` in the options of `VitePWA` in `web/vite.config.ts` and deploy. The plugin then emits a worker that unregisters itself and deletes its caches; every client picks it up on its next load. Every window it controls reloads once, so unsaved input in an open window is lost. It does not delete saved trips: signing out or the 30-day limit does. Leave it deployed long enough for devices that are opened rarely. This is different from a rollback or a revert, which restores the previous code and leaves the worker that was already installed in place; only the kill switch removes it. Never deploy a build with no `sw.js`: the single-page fallback would answer `/sw.js` with HTML, and old workers would stay.
+
+**What the app stores.** Only the installed app stores trips: IndexedDB database `trips-offline` (object stores `meta` and `trips`), unencrypted. Five `localStorage` keys: `offline_owner_id` (the owner's user id), `offline_install_card_dismissed`, `offline_signout_pending` (`1`, or the time of the last trip to the logout), `offline_wipe_pending` and `offline_auto_signin_at` (a time, or `signed_out` after an explicit sign-out). Limits: 3 days after a trip ends, 30 days without a sync, 50 trips. Nothing from `/api/` is written to Cache Storage; the service worker leaves `/api/*` and `/cdn-cgi/*` alone.
+
+**Configuration.** No new Worker vars, secrets, bindings or migrations. The deploy workflows are unchanged.
+
+For local use see [Development](#development); for tests, [Testing](#testing).
+
 ## Authentication & Access Control
 
 Authentication is handled by Cloudflare Access with an External Evaluation rule that restricts access to known users only. New users can only be created through invite acceptance or account linking.
@@ -415,12 +521,14 @@ Three CF Access applications are required:
 |---|---|---|---|
 | Trips - Eval | `trips.your-domain.com/api/eval/*` | **Bypass** | Allows CF Access to call the eval endpoints without triggering another eval |
 | Trips - Invites & Linking | `trips.your-domain.com/api/auth/invite/*`, `trips.your-domain.com/api/auth/link*` | **Allow — Everyone** | Lets unknown users authenticate to accept invites or link accounts |
-| Trips | `trips.your-domain.com` | **Allow — External Evaluation** | Blocks unknown users at the CF Access layer |
+| Trips | `trips.your-domain.com/api/*` | **Allow — External Evaluation** | Blocks unknown users at the CF Access layer. The app's own files are outside it (see [Offline app, for operators](#for-operators)) |
 
 The External Evaluation rule on the "Trips" application should be configured with:
 
 - **Evaluate URL**: `https://trips.your-domain.com/api/eval/evaluate`
 - **Keys URL**: `https://trips.your-domain.com/api/eval/keys`
+
+The "Trips" application covers `/api/*` only. The web app's files (`/`, `/assets/*`, `/sw.js`, the manifest, the icons) are public, so a page load never meets the Access login and the service worker can install without a session. Sign-in is a navigation to `/api/auth/login?next=<path>`, which is behind Access and sends the browser back to `next`. Before narrowing the application, check that the Worker route (`<host>/api/*`) and the Access path share the `/api/` prefix, that `/api/mcp` keeps its Service Auth policy, that the Eval and Invites & Linking applications are unchanged, and that the Access cookie is not `SameSite=None`. See the order of the change in [Offline app, for operators](#for-operators).
 
 For the [MCP server](#mcp-server), the "Trips" application also needs a **Service Auth** policy that includes the MCP client's service token, next to the External Evaluation policy. `/api/mcp` must not match the Eval or Invites & Linking applications. With the paths above, it doesn't.
 

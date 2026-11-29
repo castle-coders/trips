@@ -5,9 +5,13 @@ interface Props {
   trip: Trip;
   onSave: (data: Partial<Trip>) => Promise<void>;
   onClose: () => void;
+  /** No connection: the fields keep their values and stay editable, but Save is off. */
+  disabled?: boolean;
+  /** Replaces the built-in line shown while `disabled`. */
+  disabledNote?: string;
 }
 
-export function EditTripModal({ trip, onSave, onClose }: Props) {
+export function EditTripModal({ trip, onSave, onClose, disabled = false, disabledNote }: Props) {
   const [form, setForm] = useState({
     name: trip.name,
     destination: trip.destination || "",
@@ -20,6 +24,7 @@ export function EditTripModal({ trip, onSave, onClose }: Props) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (disabled) return;
     setSaving(true);
     try {
       await onSave({
@@ -122,6 +127,9 @@ export function EditTripModal({ trip, onSave, onClose }: Props) {
             />
           </label>
         </div>
+        {disabled && (
+          <p className="mt-4 text-right text-sm text-gray-500">{disabledNote ?? "No connection. Your changes are kept."}</p>
+        )}
         <div className="mt-5 flex justify-end gap-3">
           <button
             type="button"
@@ -132,7 +140,7 @@ export function EditTripModal({ trip, onSave, onClose }: Props) {
           </button>
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || disabled}
             className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
           >
             {saving ? "Saving..." : "Save"}

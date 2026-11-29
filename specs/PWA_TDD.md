@@ -272,6 +272,8 @@ export function registerServiceWorker(): void {
 }
 ```
 
+*Amended 2026-11-29 (after Checkpoint B).* The registration passes `updateViaCache: "none"`. On the deployed site `/sw.js` is served with `Cache-Control: max-age=14400`, not the `no-cache` of `_headers`: the zone's Browser Cache TTL replaces it. Browsers already skip the HTTP cache for the worker script by default, and the edge revalidates it on every request, so updates do arrive. The option makes that explicit, so the code does not depend on the header. Operator option: set Browser Cache TTL to "Respect Existing Headers" or add a Cache Rule for `/sw.js`.
+
 It runs in a browser tab and in the installed app alike (FDD 6.2). `__SW_ENABLED__` is false under `vite dev`, where no `/sw.js` exists.
 
 ### 4.6 `index.html`, font and headers
@@ -347,6 +349,11 @@ Messages for the existing cases are unchanged, so every page that prints `err.me
 
 A failed write never moves the app to `offline`. The form shows the error (FDD 5.4), and the next read or probe decides the state. An Access redirect on a write does move the app to `signin_needed`, because it is a definite answer about the session.
 
+*Amended 2026-11-29 (PWA swarm, Phase 2).* Two changes after the Gate 1 review, decided by the orchestrator on the reviewer's findings while the user's answer was open. Both are small to undo.
+
+- **The 5 seconds are a stall limit, not a deadline for the whole response.** The timer runs until the response headers arrive and then starts again for the body. A read that is making progress gets up to 5 seconds for each part. A read that stalls in either part still throws `timeout`. Before, a read on a slow connection that needed 6 seconds in all failed with "No connection" and no retry.
+- **An old failure does not override a newer answer.** `request()` takes a ticket from `beginRequest()` (section 9) when it starts and passes it with `unreachable`. The connection store ignores an `unreachable` whose request started before the latest `answer` was reported. Before, three answers followed by one slow request's timeout left the app `offline` on a working connection.
+
 *Amended 2026-11-28 (PWA swarm, Phase 1).* Three cases the table did not have, as built:
 
 - The read timeout covers the body too. A read whose `2xx` body stalls past 5 seconds throws `timeout`.
@@ -372,11 +379,13 @@ export const INSTALLED: boolean = detectInstalled();
 
 Under `import.meta.env.DEV` only, `localStorage.dev_force_installed === "1"` also returns true. The branch is removed from production builds.
 
+*Amended 2026-11-29 (PWA swarm, Gate 4).* `INSTALLED` stays a constant, so a page that changes display mode without a reload would keep the wrong value. Desktop Chrome and Edge do exactly that at install: they move the tab into the new app window. `initInstallCapture()` therefore listens for a change of `(display-mode: standalone)` and reloads the page once when the new value differs from `INSTALLED` (`shouldReloadForDisplayMode` in `install.ts`). It happens only on a change event, never at load, so it cannot loop and the dev override is unaffected. It does not happen while the window is in fullscreen: an installed app's window in fullscreen reports `display-mode: fullscreen`, the same fact that keeps `detectInstalled()` from testing for it, and reloading there would run the app as a tab. This is the one place the app reloads itself.
+
 Only `index.ts`, `OfflineProvider.tsx`, `auth.tsx` and `install.ts` read `INSTALLED`. Plain modules take `installed` as a parameter, so tests choose it.
 
 ### 6.2 Flags
 
-`web/src/lib/offline/flags.ts` wraps four `localStorage` keys. Every access is in `try`/`catch`: with storage blocked, reads return the default and writes do nothing.
+`web/src/lib/offline/flags.ts` wraps five `localStorage` keys (four in the table below, and `offline_wipe_pending` from 7.5). `offline_signout_pending` holds `"1"` or the time of the last trip to the logout (10.1), and `offline_auto_signin_at` holds a time or `signed_out`. Every access is in `try`/`catch`: with storage blocked, reads return the default and writes do nothing.
 
 | Key | Value | Written | Read |
 |---|---|---|---|
@@ -384,6 +393,8 @@ Only `index.ts`, `OfflineProvider.tsx`, `auth.tsx` and `install.ts` read `INSTAL
 | `offline_install_card_dismissed` | `"1"` | `InstallCard` | `InstallCard` |
 | `offline_signout_pending` | `"1"` | `endSession` | `startSession` |
 | `offline_auto_signin_at` | ISO time of the last automatic sign-in attempt | `claimAutoSignIn`. Removed by `clearAutoSignIn`. | `claimAutoSignIn` (10.4) |
+
+The shell release kept this guard under the key `auto_signin_at` (milliseconds). `clearAutoSignIn` also removes that old key, so it does not stay behind in `localStorage`.
 
 `offline_owner_id` exists so that a tab never opens IndexedDB unless there is something to wipe. On Chromium the tab and the installed app share `localStorage`, so the tab compares this value with the signed-in user. On iOS the tab never sees the key. The store is the authority: the installed app reads the owner from the store and rewrites the mirror at every start.
 
@@ -450,6 +461,13 @@ This is what keeps one user per store across windows. On Chromium a tab can wipe
 `wipe()` opens one `readwrite` transaction over both stores, calls `clear()` on each, and then removes `offline_owner_id`.
 
 The FDD said a wipe deletes the database. `indexedDB.deleteDatabase` is blocked for as long as another window holds a connection, and it cannot be made atomic with that window's writes. Clearing both stores in one transaction leaves no record behind and cannot be blocked, so that is what is built.
+
+### 7.5 Amendments from the Gate 2 reviews (2026-11-29)
+
+- **`setOwner` clears unless the owner is the same.** It clears `trips` and `"sync"` whenever the existing owner record is missing or has a different id. Before, bundles left without an owner were adopted by the next user.
+- **`wipe()` tries harder and reports.** On a failure it closes the connection (`closeStore()`), tries once more on a new one, and then falls back to `indexedDB.deleteDatabase(DB_NAME)`. It resolves `true` when the store is known to be empty and `false` otherwise. It does not reject. The mirror is removed only on `true`.
+- **`recordSync` writes the mirror again**, so a mirror lost to a race or to blocked storage comes back.
+- **A fifth flag, `offline_wipe_pending`.** Set when a wipe that had to happen returned `false`. While it is set the store is treated as unreadable: `startSession` returns no saved identity, the facade's reads answer as the tab column does, and every start tries the wipe again first and clears the flag when it succeeds.
 
 ## 8. Offline Set and Sync
 
@@ -526,6 +544,8 @@ Per trip in step 4:
 
 Stopping means setting a flag that the workers check before they take the next trip.
 
+*Amended 2026-11-29 (Gate 2).* An unexpected throw inside a worker (for example the store failing during `deleteBundle`) also sets the stop flag, with `{ status: "error" }`, so the other workers do not run on after the lock is released. A `401` at step 1 or on a trip has no row of its own: step 1 gives `error`, a trip counts as failed. `OfflineProvider` runs `refreshUser()` after a sync that ends in `error`, and that session check is what wipes for a user who lost access.
+
 ### 8.3 Write-through
 
 ```ts
@@ -570,6 +590,22 @@ This table is FDD criterion 17 in code. The tab column never calls `indexedDB.op
 
 No facade method rejects. A failure inside the store (IndexedDB blocked, quota) is caught, logged with `console.warn`, and the method answers as the tab column does. The app then behaves as if nothing were saved.
 
+*Amended 2026-11-29 (PWA swarm, Phase 2).* One exception: `fullSync` in the installed app answers `{ status: "error", message }` when the store fails, not `skipped`. `fullSync` (8.2) never rejects and reports its own failure, so `OfflineProvider` can tell "nothing to do" from "the store is not working".
+
+*Amended 2026-11-29 (Gate 2).* The reads take the user they are for, and answer as the tab column does unless the store's owner has that id, checked in the same read transaction:
+
+```ts
+listBundles(ownerId: string): Promise<TripBundle[]>;
+listBundleIds(ownerId: string): Promise<string[]>;
+getBundle(ownerId: string, tripId: string): Promise<TripBundle | undefined>;
+status(ownerId: string): Promise<StoreStatus | null>;
+wipe(): Promise<boolean>;   // true when nothing is left, or when a tab had nothing to wipe
+```
+
+A page can then never be handed another user's bundles, whatever state a failed wipe left behind. In a tab, `wipe` also runs when `indexedDB.databases()` (where the browser has it) lists `trips-offline`, with the mirror as the fallback: the mirror alone was a single point of failure. `databases()` does not open the store.
+
+The lint block also restricts `offline/session` and `offline/env`, the same paths written with a `.ts` extension, and the name `createOffline`.
+
 Pages and components import `offline` and types only. `eslint.config.js` gains a block for `src/pages/**` and `src/components/**` with `no-restricted-imports` on the patterns `**/offline/store` and `**/offline/sync`.
 
 ## 9. Connection State
@@ -587,7 +623,19 @@ export function subscribeConnection(listener: () => void): () => void;
 export function useConnection(): ConnectionState;
 ```
 
-The state is a function of the last outcome: `answer` gives `live`, `unreachable` gives `offline`, `signin` gives `signin_needed`. Listeners are called only when the state changes. The initial state is `offline` when `navigator.onLine === false`, otherwise `live`. `AuthProvider` shows its loading state until the first `GET /auth/me` has settled, so no page renders on the initial guess.
+*Amended 2026-11-29.* Two additions to the signatures above:
+
+```ts
+/** A ticket for a request that is starting. Later tickets are larger. */
+export function beginRequest(): number;
+export function reportOutcome(outcome: Outcome, ticket?: number): void;
+```
+
+An `unreachable` reported with a ticket is ignored when that ticket was issued before the latest `answer` was reported. An `unreachable` with no ticket (the browser's `offline` event) always applies. `answer` and `signin` always apply.
+
+*Corrected 2026-11-29 (Gate 2).* The rule above was too loose: any answer hid every failure that started before it, so one early answer followed by a dead connection left the app `live` with nothing to heal it. As built now: `request()` passes its ticket with `answer` too; the store keeps the largest ticket that has answered; an `unreachable` is ignored only when its ticket is smaller than that, meaning a request that started later has already answered. A wrong `offline` heals at the next probe. A wrong `live` does not, so the rule errs toward `offline`. A `signin` with a ticket raises the same record: it is a reply from the server too, and an older request's timeout must not replace `signin_needed` with `offline`.
+
+The state is otherwise a function of the last outcome: `answer` gives `live`, `unreachable` gives `offline`, `signin` gives `signin_needed`. Listeners are called only when the state changes. The initial state is `offline` when `navigator.onLine === false`, otherwise `live`. `AuthProvider` shows its loading state until the first `GET /auth/me` has settled, so no page renders on the initial guess.
 
 The browser events and the probe live in `OfflineProvider` (11.1), which keeps this module free of `window` and testable in Node.
 
@@ -646,6 +694,25 @@ The wipe in step 4 finishes before `startSession` resolves, and `AuthProvider` r
 
 The check exists because `/cdn-cgi/access/logout` is not handled by the worker. Navigating there without a connection would leave a standalone window on a browser error page with no way back.
 
+*Amended 2026-11-29 (Gate 2).* Both reviewers showed that sign-out could be undone by a session check already in flight: `endSession` wiped, the check's `GET /auth/me` answered `200` because the Access session was still alive, and step 4 wrote the owner back. Changes:
+
+- **`endSession` sets `offline_signout_pending` first, in every case**, before the wipe, and raises a module-level epoch. The flag is read back after writing; if it could not be stored, `endSession` still wipes and returns as before.
+- **`startSession` notes the epoch at entry.** After `getMe()` resolves and before step 4, if the epoch changed or the flag is now set, it wipes and returns `signed_out`. It does not call `setOwner` and does not return `live`.
+- **Step 1 wipes first** and clears the flag only when the wipe returned `true`. An Access redirect in step 1 means the session has already ended (the normal case after an online sign-out, since the flag is now always set): wipe, clear the flag, and continue as `signin_needed` with `user: null`. There is no second trip to the logout. Unreachable still returns `signed_out` and keeps the flag. A `200` still returns `logout_redirect`.
+- **After an explicit sign-out the app does not go to the login by itself.** `endSession` writes the value `signed_out` to `offline_auto_signin_at`. `claimAutoSignIn` answers `false` for that value. `clearAutoSignIn` (a `live` start) removes it. So the start after the logout shows "Signed out" with Sign in, and the user decides.
+- **Step 2 also drops ended trips.** In the installed app it calls `retainBundles` with the saved bundles that pass `inOfflineSet(bundle.trip, now)`, with no request. Before, a device that stayed offline kept an ended trip for up to 30 days; FDD 7 says 3.
+- **A wipe that had to happen and failed** sets `offline_wipe_pending` (7.5).
+
+*Amended again 2026-11-29 (Gate 2 re-review).*
+
+- **The pending sign-out is bounded by time, not by count.** The flag holds the time of the last trip to the logout, or `"1"` when none has been made. In step 1, when the session is still alive: with no attempt, or one more than `SIGNOUT_RETRY_MS` (60 seconds) old, record the time and return `logout_redirect`; with a more recent attempt, return `signed_out` and keep the flag. The flag is cleared only by an Access redirect, which is the proof that the session has ended. Before, a redirect that did not land (the app closed, the connection dropped) was given up on at the next start, and the start after that signed the user back in with no tap.
+- **The flag does not wait for the wipe.** It is cleared on an Access redirect whether or not the wipe returned `true`. `offline_wipe_pending` already keeps the store unreadable and retries. Before, a device whose wipe never succeeded could not sign in again.
+- **A sign-out in another window.** The stale check after `getMe()` is also true when `offline_auto_signin_at` holds `signed_out` now and did not at entry. The pending flag alone is cleared when the other window returns from the logout, which can be before this window's `getMe()` answers.
+- **A tab user switch with no mirror.** On a `200` in a tab, when the mirror is missing and `indexedDB.databases()` lists `trips-offline`, wipe. The tab cannot know the owner without opening the store, so it costs the same user one resync in the rare case.
+- **The start trim runs once per page load**, not at every probe.
+- **In `AuthProvider`, sign-out starts `endSession` at the tap** and only then waits for a running check, so the flag, the epoch and the wipe do not wait up to a request timeout. The session layer already turns the check in flight into `signed_out`. The same gate is set when `startSession` returns `logout_redirect`, and a timer of 10 seconds releases it if the navigation never happens. The account-link flow wipes through the provider (`endForLink()`), behind the same gate and without the pending flag.
+- **Which reasons may sign in** (`start`, `foreground`) is a function in `authDecision.ts` with a test, not a list in the component.
+
 ### 10.2 `AuthProvider`
 
 `web/src/lib/auth.tsx`:
@@ -660,8 +727,15 @@ The check exists because `/cdn-cgi/access/logout` is not handled by the worker. 
 | `no_access` | `null` | `no_access` | |
 | `signed_out` | `null` | `signed_out` | |
 | `error` | `null` | `error` | |
-| `logout_redirect` | unchanged | unchanged | `window.location.href = CF_LOGOUT_URL` |
+| `logout_redirect` | unchanged | unchanged | `window.location.href = logoutUrl()`: the Access logout with `returnTo=<origin>/` (10.3) |
 
+- *Amended 2026-11-29 (PWA swarm, Phase 2), from the Gate 1 review.* Two additions to the table above:
+  - **A user already on screen is kept.** When `fetchMe` runs for a reason other than `start` and the result is `offline` or `signin_needed` with `user: null` (always the case in a tab), the current user stays. Without this a slow `GET /auth/me` after saving the profile, or a probe in a tab, would drop a signed-in user to the offline screen, and 11.3's "if trips are already on screen, keep them" could never apply. `no_access`, `signed_out`, `error` and a different user still replace it.
+  - **Back from the login.** The row that calls `signIn()` leaves `status` unchanged, which at start is `loading`. A user who backs out of the Access login can get the page restored from the back/forward cache in that state. A `pageshow` listener with `event.persisted` runs `fetchMe("start")` again. The 5 minute guard then refuses a second attempt and the sign-in screen shows.
+  - *Corrected 2026-11-29 (Gate 2).* The `pageshow` re-check passes `"start"` only while `status` is still `loading`. Otherwise it passes `"probe"`, so a page that comes back from the cache signed in keeps its user and never goes to the login by itself.
+  - **Sign-out gate (Gate 2).** `logout` sets a ref before anything else, waits for a running `fetchMe`, and only then calls `endSession`. While the ref is set `fetchMe` does nothing. It is cleared only on the `signed_out` path. On `logout_redirect` the user is set to `null` and `status` to `loading` before the navigation, so a page restored from the cache does not show the signed-out user's page. The context exposes `signingOut: boolean` for the Sign out buttons.
+  - **A `manual` call does not settle for an older answer (Gate 2).** When `refreshUser()` is called while a flight is running, it waits for that flight and then asks again, as `confirmLink` does. A profile save then shows the saved name.
+  - **The decision is a pure function (Gate 2).** The mapping from a `SessionStart` result, the flight's flags, the current user, dev and installed to the next user, status and effect lives in `web/src/lib/offline/authDecision.ts`, so the rows of this table and the reason rule of 10.4 have tests.
 - The context gains `status: "loading" | "ready" | "no_access" | "signed_out" | "error"`. `AuthUser` already has the shape of `Identity`.
 - (From Gate 1 `SignInScreen` already does this check itself with `refreshUser()` and `getConnectionState()`. The `auth` target moves it into the context.) The context gains `signIn(): Promise<void>` for the "Sign in" buttons. It runs `fetchMe("manual")` and, only if the connection state is `signin_needed` afterwards, calls `signIn()` from `lib/signIn.ts`. The extra check matters in the installed app: `/api/auth/login` is not handled by the worker, so going there without a connection would leave the window on a browser error page.
 - `fetchMe` is single-flight: a call made while one is running returns the running promise. `refreshUser` stays an alias of it. Retry, the probe and the Account page all use it. The mount effect passes `"start"`. Everything that exists today passes nothing, which is `"manual"`.
@@ -674,7 +748,8 @@ The check exists because `/cdn-cgi/access/logout` is not handled by the worker. 
 const logout = async () => {
   if (import.meta.env.DEV) { await offline.wipe(); /* then as today */ return; }
   const result = await endSession(deps);
-  if (result === "logout_redirect") { window.location.href = CF_LOGOUT_URL; return; }
+  // With returnTo, as built after Checkpoint A: `${CF_LOGOUT_URL}?returnTo=${encodeURIComponent(location.origin + "/")}`
+  if (result === "logout_redirect") { window.location.href = logoutUrl(); return; }
   setUser(null);
   setStatus("signed_out");
 };
@@ -715,6 +790,10 @@ A `live` start clears the flag, so the next expiry gets its automatic attempt.
 ### 11.1 `OfflineProvider`
 
 `web/src/lib/offline/OfflineProvider.tsx`, mounted inside `AuthProvider`:
+
+*Amended 2026-11-29 (PWA swarm, Phase 2).* The context, its type and `useOffline` live in a sibling file, `web/src/lib/offline/offlineContext.ts`, so the provider file exports a component only (the fast-refresh lint rule). Pages import `useOffline` from there. `useOffline()` throws outside the provider. Two things beyond the effects table, as built: the provider reads the store at mount and when the user changes, in any state, so the banner and saved marks are right on an offline start; and automatic syncs for one user start at least 25 seconds apart, so a failed sync and the probe that follows cannot spin.
+
+*Corrected 2026-11-29 (Gate 2).* The gap dropped a trigger that arrived inside it, so a first sync that failed was never tried again. As built now: a trigger inside the gap arms one timer for the time that remains; a trigger during a running sync, and an `owner_mismatch` result, set a "run again" flag that is honoured the same way; `status.sync.complete === false` counts as stale when the page becomes visible; a sync that ends in `error` runs `refreshUser()`; the store is read again when the auth `status` changes and after the `refreshUser()` that follows `owner_mismatch`; a `storage` event for `offline_owner_id` runs `refreshUser("probe")`, so a window learns of a user switch in another window at once. The scheduling decisions are pure functions in `web/src/lib/offline/syncSchedule.ts`, with tests. *(Gate 2 re-review.)* Automatic reruns after a sync that was not complete are capped like the mismatch case: after two in a row nothing reruns until a foreground, a user change, a complete sync or "Sync now". Before, one trip whose endpoint always failed made every open app repeat the full sync every 25 seconds.
 
 ```ts
 export interface OfflineContextValue {
@@ -763,12 +842,14 @@ Tree: `AuthProvider`, `OfflineProvider`, `BrowserRouter`, `DevLoginGate`, then `
 
 This removes today's dead end, where a failed `GET /auth/me` leaves "Authenticating..." on screen forever.
 
+*Amended 2026-11-29 (PWA swarm, Phase 3).* As built, the "otherwise" row is only reachable while `status` is `loading`, which `ProtectedRoute` shows as "Loading...". The two leftover combinations (`ready` with no user while `live`; `error` while `signin_needed`) render the generic failure line with Retry, so no state is without a control. `SignedOutScreen` offers Sign in as well as Retry. The screens for `no_access`, the failure line and `NeedsConnection` have wording the FDD does not give.
+
 `AdminRoute` renders `NeedsConnection` when the state is not `live`. `AcceptInvite` does the same.
 
 ### 11.3 Dashboard
 
 - **Load effect**, keyed on the connection state:
-  - `live`: `tripsApi.list()`. On an error for which `isConnectionChange` is true, do nothing: the state has changed and the effect runs again. Other errors set `error`, as today.
+  - `live`: `tripsApi.list()`. On an error for which `isConnectionChange` is true, read `getConnectionState()`: if it is no longer `live`, do nothing, because the effect runs again; if it is still `live` (a failure the ticket rule of section 9 set aside), show the error with a Retry (*amended 2026-11-29*). The effect must not loop when parallel reads disagree: it reloads on a change of state, not on every outcome. Other errors set `error`, as today.
   - Not `live`, installed: `offline.listBundles()`, the trip rows, `source = "saved"`.
   - Not `live`, tab: if trips are already on screen, keep them. Otherwise `source = "none"` and the page shows "A connection is needed to load your trips."
 - **Links.** The Account and Admin buttons are `<a href>` today, which is a full navigation. Offline, each would wait out the worker's 3 second timeout. They become `<Link>`.
@@ -815,6 +896,42 @@ export function useInstallOption(): InstallOption;
 - Chromium does not fire `beforeinstallprompt` when the app is already installed, so a tab next to an installed app shows no card.
 - `InstallCard` shows the text of FDD 5.6. "Install app" calls `prompt()`. "Not now" and "Got it" set `offline_install_card_dismissed`.
 
+### 11.7 Amendments from the Gate 3 reviews (2026-11-29)
+
+Both reviewers refused the gate. The rules below replace the text of 11.2 to 11.5 where they differ.
+
+**Only core reads move the connection state to `offline`.** The core reads are `GET /auth/me`, `GET /trips`, `GET /trips/{id}`, its participants and its itineraries. Every other read (invites, the user directory, grants, audit and activity, the admin lists, link previews) still reports `answer` and `signin`, and still times out, but its failure does not report `unreachable`. Before, a failed secondary read took the whole app to read-only, and with a sibling read answering it flipped the state back and forth. `request()` takes this as an option, and the wrappers in `api.ts` set it. Path ids are passed through `encodeURIComponent`.
+
+**Automatic live loads are spaced.** A page starts an automatic live load for one key (page, trip, user) at most once in `LIVE_RELOAD_GAP_MS` (15 seconds). `autoLoadDecision` in `web/src/lib/offline/pageRules.ts` decides: load now; skip, when live data from a load that succeeded inside the gap is already on screen; or wait, when the last load failed inside the gap, in which case the page arms one timer for the remainder and shows the error with Retry meanwhile. An explicit Retry always loads. Before, one core read answering `5xx` while its siblings answered `200` made the page reload at request rate (668 requests in 10 seconds in the reviewer's simulation) and never load.
+
+**What is on screen when the state leaves `live`.** `notLiveView` in `pageRules.ts` decides between the saved bundle, keeping the live data already on screen (read-only), and the notice. Live data is kept in a tab while a user is set, and in the installed app only while the store still belongs to that user (`offline.status(userId)` is not null): a sign-out in another window empties the store, and the page must then drop the trip. Pending invites are never rendered when the page is read-only.
+
+**Read-only.** `readOnly` is `conn !== "live"` or the data on screen is a saved copy. Write controls come back when the fresh data has loaded, not when the state flips. The Dashboard's create form is rendered only while `live`, keeping its draft.
+
+**Open forms keep their contents.** A form or modal that is open when the page goes read-only stays mounted with what was typed. Its submit button is disabled and it shows "No connection. Your changes are kept." The buttons that open a form stay gated by the role flags. `EditTripModal` and `ItineraryForm` take a `disabled` prop for this. The Account page sets the name field from the server only when the field still holds the last loaded name. `AdminRoute` keeps `Admin` mounted, hidden under `NeedsConnection`, once it has been shown, so a one-time client secret is not lost. This is FDD 5.4: "a failed write leaves the form open with its contents and an error".
+
+**A write answered under an older load is dropped.** Every write handler on the trip page notes the load sequence before its request. If the sequence has moved when the answer arrives (the user changed, the role changed, the page reloaded), the handler does not patch state and calls `load()`. `ProtectedRoute` keys its children by `user.id`, so a page instance never outlives its user.
+
+**Write-through.** `shouldWriteThrough` in `pageRules.ts` holds the guard of 11.4, and is false while `signingOut`. When the user removes their own participant row, the page deletes the bundle and leaves. When the user changes their own role, in either direction, the page deletes the bundle before it reloads. `refresh()` follows every `deleteBundle`.
+
+**Banner and empty states.** `bannerText` in `pageRules.ts` returns the wording of FDD 5.6. "Saved" means `status.tripCount > 0`, not that a sync record exists. In the installed app the banner waits for `status` before it says nothing is saved. A saved Dashboard with no trips says "No trips are saved on this device." The banner is shown only with a user set; with no user the screens of 11.2 stand alone.
+
+**Screens.** `noUserScreen(status, conn)` in `pageRules.ts` returns the screen for each of the fifteen combinations, each with a control. The failure screen for `ready` with no user while `live` appears only after one second of "Loading...", because that combination also occurs for a moment on the success path. `NeedsConnection` says "Sign in to open this page." with a Sign in button when the state is `signin_needed`. `AcceptInvite` remembers that its read failed on the connection and keeps the Retry screen.
+
+**Signed out elsewhere.** In `session.ts`, an Access redirect that arrives while a sign-out is recorded returns `signed_out`, not `signin_needed`: in step 1 (the pending flag), and in step 3 when `offline_auto_signin_at` holds `signed_out`. `decideAuth` clears the user for `signed_out`, so pages in every window unmount.
+
+**Recovery and the sync cap.** At the cap of 11.1 one recovery start is allowed, then none until a complete sync, a foreground or a user change. Before, every 30 second probe counted as a recovery and the cap never held.
+
+**In-flight loads.** A live load in flight is retired only by a change of trip or user, or by unmount. A rerun of the effect while it runs (a state flip, React's double run in development) leaves it alone, and its answer is applied when it arrives: as live data when the state is `live`, read-only through `notLiveView` when it is not. Before, every flip threw the load away and the page showed an error for up to 15 seconds on a working connection.
+
+**The Dashboard keeps a live list too.** When the state leaves `live` with a live list on screen, the list stays, in a tab while a user is set and in the installed app while the store still belongs to the user. The saved list is for a start while not `live`. A background reload does not blank a visible list.
+
+**Forms and role.** Forms stay gated by role, though not by connection: a lost role closes an open form, a lost connection keeps it with its draft and a disabled submit. The submit handlers also refuse while disabled.
+
+**Tests.** `pageRules.ts` is plain and has a test file. No test renders React.
+
+**Gate 4 additions.** The account-link flow's `endForLink()` sets `signingOut`, waits for a session check in flight and then wipes, so neither that check nor a running sync can write the store back. The 10 second release after a logout navigation passes `start` only while `status` is `loading`. The `storage` listener also reacts to `offline_signout_pending`, so a second tab learns of a sign-out when no installed app has set the owner mirror. An admin who removes their own participant row stays on the trip page. A form that is disabled because sign-in is needed says "Signed out. Signing in reloads the page, and changes not saved here will be lost.", not that the changes are kept. The Account page keeps its install section after the browser's dialog was dismissed ("Use your browser's install menu to install Trips."), and says so when a wipe is still pending.
+
 ## 12. Security Design
 
 - **The tab cannot store.** The tab column of 8.4 has no path to `putBundle` or `setOwner`, and the lint rule keeps pages from importing the store directly. `facade.test.ts` asserts that `indexedDB.open` is never called.
@@ -842,9 +959,13 @@ export function useInstallOption(): InstallOption;
 | `connection.test.ts` | Each outcome's state. Listeners fire on change only. |
 | `session.test.ts` | One case per row of 10.1, for installed and for tab. Different user: wiped before the promise resolves. Bundles without an owner: wiped. Sync older than 30 days: wiped. Tab with a matching mirror: store untouched. Tab with no mirror: store never opened. Pending sign-out: unreachable gives `signed_out`, anything else gives `logout_redirect` and clears the flag. `endSession` both ways. `claimAutoSignIn`: true the first time, false within 5 minutes, true after, false when the browser reports no connection. `clearAutoSignIn` resets it. |
 
-No test renders React and none loads the worker. The banner, the screens, read-only mode and the install card are checked by hand with the steps in 13.1.
+*Amended 2026-11-29 (Gate 4).* The table above is the first plan. The suite as built has 14 files: `api`, `authDecision`, `connection`, `facade`, `flags`, `harness`, `install`, `offlineSet`, `pageRules`, `session`, `store`, `sw`, `sync`, `syncSchedule`. `sw.test.ts` loads `src/sw.ts` with a fake Workbox and checks its routing.
+
+No test renders React. The banner, the screens, read-only mode and the install card are checked by hand with the steps in 13.1.
 
 ### 13.1 Acceptance mapping
+
+*Amended 2026-11-29 (Gate 4).* The table below is the first plan and its test names are out of date. The mapping as built, one row per criterion with the exact test titles, is in `specs/PWA_DEVICE_CHECKLIST.md` (its last section), next to the manual steps. Criterion 23 is covered in three tested parts (`authDecision.test.ts`: which reasons may sign in; `syncSchedule.test.ts`: the foreground rule; `session.test.ts`: the 5 minute guard); that `auth.tsx` and `OfflineProvider.tsx` pass the right reason is checked by reading and by the reviewers' scratch render of the real providers.
 
 One row per criterion in FDD 10. "Automated" rows run in `npm test`. "Manual" rows are done on a deployed build unless they say local.
 

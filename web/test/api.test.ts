@@ -1,5 +1,6 @@
 // TDD 5 (API client): one case per row of the table, for a read and for a write, plus the
-// three cases of the amendment dated 2026-11-28. Everything goes through the public wrappers
+// three cases of the amendment dated 2026-11-28, and the two of 2026-11-29 (the stall limit
+// for headers and body, and the tickets that keep an old failure from overriding a newer answer). Everything goes through the public wrappers
 // (`trips.list()` for a read, `trips.create` / `update` / `delete` for writes) and the
 // connection store's public functions, so a correct rewrite of `request()` still passes.
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -78,6 +79,32 @@ function droppedBody(status = 200): Response {
   return fakeResponse(() => Promise.reject(new TypeError("fake drop")), status);
 }
 
+/**
+ * A fetch whose headers arrive `headersAt` ms after the call and whose body arrives `bodyDelay` ms
+ * after the headers (Infinity: never). Honours `init.signal` like a real fetch: an abort rejects
+ * the fetch before the headers and rejects `json()` after. Local to this file; candidate for helpers.ts.
+ */
+function fetchTimed(opts: { headersAt: number; bodyDelay: number; status?: number; body?: unknown }): FetchMock {
+  const { headersAt, bodyDelay, status = 200, body = [] } = opts;
+  return vi.fn<typeof fetch>((_input, init) => {
+    const signal = init?.signal;
+    const wait = (ms: number): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason);
+        const t = Number.isFinite(ms) ? setTimeout(resolve, ms) : undefined;
+        signal?.addEventListener(
+          "abort",
+          () => {
+            if (t !== undefined) clearTimeout(t);
+            reject(signal.reason);
+          },
+          { once: true },
+        );
+      });
+    return wait(headersAt).then(() => fakeResponse(() => wait(bodyDelay).then(() => body), status));
+  });
+}
+
 /** A real response whose body is not JSON, as a proxy's HTML error page would be. */
 function htmlResponse(status: number): Response {
   return new Response("<html>fake page</html>", { status, headers: { "Content-Type": "text/html" } });
@@ -106,7 +133,7 @@ describe("ApiError and READ_TIMEOUT_MS", () => {
     expect(new ApiError("network", "No connection").status).toBeUndefined();
   });
 
-  it("a read may take 5 seconds", () => {
+  it("a read may stall for 5 seconds (before the headers, and again before the body)", () => {
     expect(READ_TIMEOUT_MS).toBe(5000);
   });
 });
@@ -287,6 +314,219 @@ describe("row 2: read timeout", () => {
     await vi.advanceTimersByTimeAsync(api.READ_TIMEOUT_MS * 2);
 
     expect(connection.getConnectionState()).toBe("live");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Amendment of 2026-11-29: the 5 seconds are a stall limit for the headers and again for the body
+// ---------------------------------------------------------------------------
+
+describe("amendment 2026-11-29: stall limit for headers and for body", () => {
+  it("headers at 4 s and body at 8 s (4 s after the headers) succeeds", async () => {
+    vi.useFakeTimers();
+    const { api, connection } = await startIn("offline");
+    stubFetch(fetchTimed({ headersAt: 4000, bodyDelay: 4000, body: [buildTrip()] }));
+    const result = api.trips.list();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(await result).toEqual([buildTrip()]);
+    expect(connection.getConnectionState()).toBe("live");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("headers that never arrive: pending at 4.999 s, timeout at 5 s", async () => {
+    vi.useFakeTimers();
+    const { api, connection } = await startIn("live");
+    stubFetch(fetchTimed({ headersAt: Infinity, bodyDelay: 0 }));
+    let settled = false;
+    const result = rejection(api.trips.list()).finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toMatchObject({ kind: "timeout", message: "No connection" });
+    expect(connection.getConnectionState()).toBe("offline");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("headers at 1 s then a stalled body: pending at 5.999 s, timeout at 6 s, unreachable reported", async () => {
+    vi.useFakeTimers();
+    const { api, connection } = await startIn("live");
+    stubFetch(fetchTimed({ headersAt: 1000, bodyDelay: Infinity }));
+    let settled = false;
+    const result = rejection(api.trips.list()).finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(5999);
+    expect(settled).toBe(false);
+    expect(connection.getConnectionState()).toBe("live");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toMatchObject({ kind: "timeout", message: "No connection" });
+    expect(connection.getConnectionState()).toBe("offline");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a body that needs more than 5 s after the headers times out even if the total is long", async () => {
+    vi.useFakeTimers();
+    const { api } = await startIn("live");
+    stubFetch(fetchTimed({ headersAt: 4000, bodyDelay: 5001 }));
+    const result = rejection(api.trips.list());
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(await result).toMatchObject({ kind: "timeout" });
+  });
+
+  it("a 503 whose error body stalls: settles at 6 s as a 503, reports unreachable, no timer left", async () => {
+    vi.useFakeTimers();
+    const { api, connection } = await startIn("live");
+    stubFetch(fetchTimed({ headersAt: 1000, bodyDelay: Infinity, status: 503 }));
+    let settled = false;
+    const result = rejection(api.trips.list()).finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(5999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toMatchObject({ kind: "http", status: 503 });
+    expect(connection.getConnectionState()).toBe("offline");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a 404 whose error body stalls: settles at 6 s as a 404 (an answer), not a hang, no timer left", async () => {
+    vi.useFakeTimers();
+    const { api, connection } = await startIn("offline");
+    stubFetch(fetchTimed({ headersAt: 1000, bodyDelay: Infinity, status: 404 }));
+    const result = rejection(api.trips.list());
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(await result).toMatchObject({ kind: "http", status: 404 });
+    expect(connection.getConnectionState()).toBe("live");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(WRITES)("write ($name): a slow body (60 s after the headers) still succeeds, with no timer", async ({ call }) => {
+    vi.useFakeTimers();
+    const { api, connection } = await startIn("live");
+    stubFetch(fetchTimed({ headersAt: 30000, bodyDelay: 60000, body: buildTrip() }));
+    let settled = false;
+    const result = call(api).finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(89999);
+    expect(settled).toBe(false);
+    // Only the fake's own timer is pending: the client set none.
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(connection.getConnectionState()).toBe("live");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Amendment of 2026-11-29: tickets
+// ---------------------------------------------------------------------------
+
+describe("amendment 2026-11-29: an old failure does not override a newer answer", () => {
+  it("a read that stalls while two later reads answer throws timeout but leaves the state live; the next failing read moves it to offline", async () => {
+    vi.useFakeTimers();
+    const { api, connection, listener } = await startIn("live");
+    const hanging = fetchHanging();
+    let call = 0;
+    const mock = stubFetch(
+      vi.fn<typeof fetch>((input, init) => {
+        call += 1;
+        if (call === 1) return hanging(input, init);
+        if (call <= 3) return Promise.resolve(jsonResponse([]));
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }),
+    );
+    const a = rejection(api.trips.list());
+    await vi.advanceTimersByTimeAsync(1000);
+    await api.trips.list();
+    await api.trips.list();
+    await vi.advanceTimersByTimeAsync(4000);
+
+    expect(await a).toMatchObject({ kind: "timeout", message: "No connection" });
+    expect(connection.getConnectionState()).toBe("live");
+    expect(listener).not.toHaveBeenCalled();
+
+    expect(await rejection(api.trips.list())).toMatchObject({ kind: "network" });
+    expect(mock).toHaveBeenCalledTimes(4);
+    expect(connection.getConnectionState()).toBe("offline");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("Gate 2 ticket rule, through the real request()", () => {
+  it("five parallel reads: the first answers and the other four time out: offline", async () => {
+    vi.useFakeTimers();
+    const { api, connection } = await startIn("live");
+    const hanging = fetchHanging();
+    let call = 0;
+    stubFetch(
+      vi.fn<typeof fetch>((input, init) => {
+        call += 1;
+        return call === 1 ? Promise.resolve(jsonResponse([])) : hanging(input, init);
+      }),
+    );
+    const reads = Array.from({ length: 5 }, () => api.trips.list().then(() => null, (e: unknown) => e));
+    await vi.advanceTimersByTimeAsync(api.READ_TIMEOUT_MS);
+    const results = await Promise.all(reads);
+    expect(results[0]).toBeNull();
+    for (const e of results.slice(1)) expect(e).toMatchObject({ kind: "timeout" });
+    expect(connection.getConnectionState()).toBe("offline");
+  });
+
+  it("a slow failing read that started before a fast answered read leaves the state live", async () => {
+    vi.useFakeTimers();
+    const { api, connection, listener } = await startIn("live");
+    let call = 0;
+    stubFetch(
+      vi.fn<typeof fetch>(() => {
+        call += 1;
+        if (call === 1) return new Promise<Response>((_r, rej) => setTimeout(() => rej(new TypeError("Failed to fetch")), 3000));
+        return Promise.resolve(jsonResponse([]));
+      }),
+    );
+    const slow = rejection(api.trips.list());
+    await api.trips.list();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await slow).toMatchObject({ kind: "network" });
+    expect(connection.getConnectionState()).toBe("live");
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("a read's 5xx is reported with its ticket: an older 5xx after a newer answer is ignored", async () => {
+    vi.useFakeTimers();
+    const { api, connection, listener } = await startIn("live");
+    const slow5xx = fetchTimed({ headersAt: 3000, bodyDelay: 0, status: 503, body: {} });
+    let call = 0;
+    stubFetch(
+      vi.fn<typeof fetch>((input, init) => {
+        call += 1;
+        return call === 1 ? slow5xx(input, init) : Promise.resolve(jsonResponse([]));
+      }),
+    );
+    const older = rejection(api.trips.list());
+    await api.trips.list();
+    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await older).toMatchObject({ kind: "http", status: 503 });
+    expect(connection.getConnectionState()).toBe("live");
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("a read's 5xx that started after the last answer still moves the state to offline", async () => {
+    const { api, connection } = await startIn("live");
+    let call = 0;
+    stubFetch(
+      vi.fn<typeof fetch>(() => {
+        call += 1;
+        return Promise.resolve(call === 1 ? jsonResponse([]) : jsonResponse({ error: "fake" }, 503));
+      }),
+    );
+    await api.trips.list();
+    expect(await rejection(api.trips.list())).toMatchObject({ kind: "http", status: 503 });
+    expect(connection.getConnectionState()).toBe("offline");
   });
 });
 
@@ -798,5 +1038,144 @@ describe("isUnreachable, isAccessRedirect, isConnectionChange", () => {
     expect(api.isConnectionChange(await rejection(api.trips.create({ name: "Test Trip" })))).toBe(true);
 
     expect(connection.getConnectionState()).toBe("live");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Amendment 2026-11-29 (TDD 11.7): quiet reads, core reads, encoded path ids
+// ---------------------------------------------------------------------------
+
+const QUIET_READS: Array<{ name: string; call: (api: FreshApi["api"]) => Promise<unknown> }> = [
+  { name: "invitesApi.list", call: (api) => api.invitesApi.list("trip-1") },
+  { name: "usersApi.list", call: (api) => api.usersApi.list() },
+  { name: "account.listGrants", call: (api) => api.account.listGrants() },
+  { name: "audit.trip", call: (api) => api.audit.trip("trip-1") },
+];
+
+const CORE_READS: Array<{ name: string; call: (api: FreshApi["api"]) => Promise<unknown> }> = [
+  { name: "account.getMe", call: (api) => api.account.getMe() },
+  { name: "trips.list", call: (api) => api.trips.list() },
+  { name: "trips.get", call: (api) => api.trips.get("trip-1") },
+  { name: "participants.list", call: (api) => api.participants.list("trip-1") },
+  { name: "itineraries.list", call: (api) => api.itineraries.list("trip-1") },
+];
+
+describe("quiet reads (non-core) do not report unreachable", () => {
+  describe.each(QUIET_READS)("$name", ({ call }) => {
+    it("network failure: state stays live, no listener call, same error", async () => {
+      const { api, connection, listener } = await startIn("live");
+      stubFetch(fetchRejecting());
+      const e = await rejection(call(api));
+      expect(e).toMatchObject({ name: "ApiError", kind: "network", message: "No connection" });
+      expect(connection.getConnectionState()).toBe("live");
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it("timeout: state stays live, no listener call, same error", async () => {
+      vi.useFakeTimers();
+      const { api, connection, listener } = await startIn("live");
+      stubFetch(fetchHanging());
+      const result = rejection(call(api));
+      await vi.advanceTimersByTimeAsync(api.READ_TIMEOUT_MS);
+      expect(await result).toMatchObject({ name: "ApiError", kind: "timeout", message: "No connection" });
+      expect(connection.getConnectionState()).toBe("live");
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it("503: state stays live, no listener call, same error", async () => {
+      const { api, connection, listener } = await startIn("live");
+      stubFetch(fetchResolving(jsonResponse({ error: "x" }, 503)));
+      const e = await rejection(call(api));
+      expect(e).toMatchObject({ name: "ApiError", kind: "http", status: 503, message: "x" });
+      expect(connection.getConnectionState()).toBe("live");
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it("Access redirect still moves the state to signin_needed", async () => {
+      const { api, connection } = await startIn("live");
+      stubFetch(fetchResolving(opaqueRedirect()));
+      const e = await rejection(call(api));
+      expect(e).toMatchObject({ kind: "access_redirect" });
+      expect(connection.getConnectionState()).toBe("signin_needed");
+    });
+
+    it("a 200 still reports answer", async () => {
+      const { api, connection } = await startIn("offline");
+      stubFetch(fetchResolving(jsonResponse([])));
+      await call(api);
+      expect(connection.getConnectionState()).toBe("live");
+    });
+  });
+});
+
+describe("core reads still move the state to offline", () => {
+  describe.each(CORE_READS)("$name", ({ call }) => {
+    it("network failure", async () => {
+      const { api, connection } = await startIn("live");
+      stubFetch(fetchRejecting());
+      await rejection(call(api));
+      expect(connection.getConnectionState()).toBe("offline");
+    });
+
+    it("timeout", async () => {
+      vi.useFakeTimers();
+      const { api, connection } = await startIn("live");
+      stubFetch(fetchHanging());
+      const result = rejection(call(api));
+      await vi.advanceTimersByTimeAsync(api.READ_TIMEOUT_MS);
+      await result;
+      expect(connection.getConnectionState()).toBe("offline");
+    });
+
+    it("503", async () => {
+      const { api, connection } = await startIn("live");
+      stubFetch(fetchResolving(jsonResponse({}, 503)));
+      await rejection(call(api));
+      expect(connection.getConnectionState()).toBe("offline");
+    });
+  });
+});
+
+describe("path ids are one path segment", () => {
+  const CRAFTED = ["../auth/login?next=/", "..%2Fauth%2Flogin%3Fnext%3D%2F", "a/../../auth/login"];
+
+  async function requestedUrl(call: (api: FreshApi["api"]) => Promise<unknown>): Promise<URL> {
+    const { api } = await startIn("live");
+    const mock = stubFetch(fetchResolving(() => jsonResponse({})));
+    await call(api).catch(() => undefined);
+    return new URL(fetchCall(mock).url, "http://localhost");
+  }
+
+  describe.each(CRAFTED)("id %s", (id) => {
+    it("trip id", async () => {
+      for (const call of [
+        (api: FreshApi["api"]) => api.trips.get(id),
+        (api: FreshApi["api"]) => api.participants.list(id),
+        (api: FreshApi["api"]) => api.invitesApi.list(id),
+      ]) {
+        const u = await requestedUrl(call);
+        expect(u.pathname.startsWith("/api/trips/")).toBe(true);
+        expect(u.pathname).not.toContain("/auth/login");
+        expect(u.search).toBe("");
+        expect(u.pathname.split("/")[3]).toBeDefined();
+        expect(u.pathname.split("/").slice(0, 4).join("/")).toBe(`/api/trips/${encodeURIComponent(id)}`);
+      }
+    });
+
+    it("invite token", async () => {
+      const u = await requestedUrl((api) => api.invitesApi.getInfo(id));
+      expect(u.pathname.startsWith("/api/auth/invite/")).toBe(true);
+      expect(u.pathname).not.toContain("/auth/login");
+      expect(u.search).toBe("");
+      expect(u.pathname.split("/")).toHaveLength(5);
+    });
+
+    it("participant id", async () => {
+      const u = await requestedUrl((api) => api.participants.update("trip-1", id, {}));
+      expect(u.pathname.startsWith("/api/trips/trip-1/participants/")).toBe(true);
+      expect(u.pathname).not.toContain("/auth/login");
+      expect(u.search).toBe("");
+      expect(u.pathname.split("/")).toHaveLength(6);
+    });
   });
 });

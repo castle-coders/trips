@@ -313,11 +313,156 @@ describe("connection: listeners", () => {
   });
 });
 
+describe("connection: tickets (TDD 9, corrected 2026-11-29 Gate 2)", () => {
+  // Rule: answer and signin reported with a ticket raise the record to the largest such ticket;
+  // without a ticket they leave it alone. An unreachable with a ticket is ignored only when the
+  // ticket is smaller than the record; one with no ticket always applies.
+  it("beginRequest returns increasing numbers", async () => {
+    const c = await freshConnection();
+    const t = [c.beginRequest(), c.beginRequest(), c.beginRequest()];
+    expect(t[1]).toBeGreaterThan(t[0]);
+    expect(t[2]).toBeGreaterThan(t[1]);
+  });
+
+  it("example 1: A, B, C start, C answers, A fails: ignored", async () => {
+    const c = await freshConnection();
+    const listener = vi.fn();
+    const a = c.beginRequest();
+    c.beginRequest();
+    const cc = c.beginRequest();
+    c.reportOutcome("answer", cc);
+    c.subscribeConnection(listener);
+    c.reportOutcome("unreachable", a);
+    expect(c.getConnectionState()).toBe("live");
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("example 2: A to E start, A answers, B to E fail: each applies, and the state is offline", async () => {
+    const c = await freshConnection();
+    const [a, ...rest] = [1, 2, 3, 4, 5].map(() => c.beginRequest());
+    c.reportOutcome("answer", a);
+    expect(rest).toHaveLength(4);
+    for (const t of rest) {
+      c.reportOutcome("unreachable", t);
+      expect(c.getConnectionState()).toBe("offline");
+    }
+  });
+
+  it("example 3: A stalls, B starts and answers, A fails: ignored", async () => {
+    const c = await freshConnection();
+    const a = c.beginRequest();
+    const b = c.beginRequest();
+    c.reportOutcome("answer", b);
+    c.reportOutcome("unreachable", a);
+    expect(c.getConnectionState()).toBe("live");
+  });
+
+  it("example 4: A and B start, A answers, B fails: applies", async () => {
+    const c = await freshConnection();
+    const a = c.beginRequest();
+    const b = c.beginRequest();
+    c.reportOutcome("answer", a);
+    c.reportOutcome("unreachable", b);
+    expect(c.getConnectionState()).toBe("offline");
+  });
+
+  it("an unreachable with the same ticket as the record applies", async () => {
+    const c = await freshConnection();
+    const t = c.beginRequest();
+    c.reportOutcome("answer", t);
+    c.reportOutcome("unreachable", t);
+    expect(c.getConnectionState()).toBe("offline");
+  });
+
+  it("a lower-ticket answer does not lower the record", async () => {
+    const c = await freshConnection();
+    const a = c.beginRequest();
+    const b = c.beginRequest();
+    const cc = c.beginRequest();
+    c.reportOutcome("answer", cc);
+    c.reportOutcome("answer", a); // late, older answer
+    c.reportOutcome("unreachable", b); // b < record (cc): still ignored
+    expect(c.getConnectionState()).toBe("live");
+  });
+
+  it("a ticketless answer leaves the record alone", async () => {
+    const c = await freshConnection();
+    const t = c.beginRequest();
+    c.reportOutcome("answer"); // no ticket: not a record
+    c.reportOutcome("unreachable", t);
+    expect(c.getConnectionState()).toBe("offline");
+  });
+
+  it("an unreachable with no ticket always applies, even right after a ticketed answer", async () => {
+    const c = await freshConnection();
+    c.reportOutcome("answer", c.beginRequest());
+    c.reportOutcome("unreachable");
+    expect(c.getConnectionState()).toBe("offline");
+  });
+
+  it("an unreachable with a ticket applies when no answer has been reported yet", async () => {
+    const c = await freshConnection();
+    c.reportOutcome("unreachable", c.beginRequest());
+    expect(c.getConnectionState()).toBe("offline");
+  });
+
+  it("signin and answer always apply, whatever the ticket", async () => {
+    const c = await freshConnection();
+    const a = c.beginRequest();
+    const b = c.beginRequest();
+    c.reportOutcome("answer", b);
+    c.reportOutcome("signin", a);
+    expect(c.getConnectionState()).toBe("signin_needed");
+    c.reportOutcome("answer", a);
+    expect(c.getConnectionState()).toBe("live");
+  });
+
+  it("a signin with a ticket, then an older unreachable: stays signin_needed", async () => {
+    const c = await freshConnection();
+    const older = c.beginRequest();
+    const s = c.beginRequest();
+    c.reportOutcome("signin", s);
+    c.reportOutcome("unreachable", older);
+    expect(c.getConnectionState()).toBe("signin_needed");
+  });
+
+  it("a signin with a ticket, then a newer unreachable: offline", async () => {
+    const c = await freshConnection();
+    const s = c.beginRequest();
+    const newer = c.beginRequest();
+    c.reportOutcome("signin", s);
+    c.reportOutcome("unreachable", newer);
+    expect(c.getConnectionState()).toBe("offline");
+  });
+
+  it("a later answer moves the record forward, so a ticket issued before it is ignored", async () => {
+    const c = await freshConnection();
+    c.reportOutcome("answer", c.beginRequest());
+    const old = c.beginRequest();
+    const newer = c.beginRequest();
+    c.reportOutcome("answer", newer);
+    c.reportOutcome("unreachable", old);
+    expect(c.getConnectionState()).toBe("live");
+  });
+
+  it("an ignored report calls no listener", async () => {
+    const c = await freshConnection();
+    const old = c.beginRequest();
+    c.reportOutcome("answer", c.beginRequest());
+    const listener = vi.fn();
+    c.subscribeConnection(listener);
+    c.reportOutcome("unreachable", old);
+    expect(listener).not.toHaveBeenCalled();
+    expect(c.getConnectionState()).toBe("live");
+  });
+});
+
 describe("connection: module shape", () => {
-  it("exports the four functions of TDD 9", async () => {
+  it("exports the five functions of TDD 9", async () => {
     const connection = await freshConnection();
     expect(typeof connection.getConnectionState).toBe("function");
     expect(typeof connection.reportOutcome).toBe("function");
+    expect(typeof connection.beginRequest).toBe("function");
     expect(typeof connection.subscribeConnection).toBe("function");
     // Not rendered: the harness has no DOM and no React rendering.
     expect(typeof connection.useConnection).toBe("function");
