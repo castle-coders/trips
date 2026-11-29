@@ -132,6 +132,12 @@ export default {
     if (bindings.MCP_HOST && url.hostname === bindings.MCP_HOST.toLowerCase()) {
       return handleMcpHost(request, url, bindings, ctx);
     }
+    // The "Trips" Access application covers "<host>/api/*". When Access has no page to return to
+    // after a login (the login it offers after sign-out, the App Launcher, an expired login link),
+    // it sends the browser to the application's domain as written, which is this literal path.
+    if (request.method === "GET" && (url.pathname === "/api/*" || url.pathname === "/api/%2A")) {
+      return new Response(null, { status: 302, headers: { Location: "/", "Cache-Control": "no-store" } });
+    }
     if (url.pathname.startsWith("/api/") || url.pathname === "/api") {
       url.pathname = url.pathname.slice(4) || "/";
       request = new Request(url, request);
