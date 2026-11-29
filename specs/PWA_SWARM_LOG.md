@@ -17,6 +17,7 @@ Branch tips at gates:
 | A | `claude/pwa-shell`, moved onto `main` at `d75a9e8` after PRs #44 and #45 | see `git log` (the commit that adds this row) |
 | 2 | `claude/pwa-offline` | `7473aba` |
 | 3 | `claude/pwa-offline` | `b71ee47` |
+| 4 | `claude/pwa-offline` | `feb191a` |
 
 Deferred findings (below the fix threshold, handed to both reviewers in Phase 4):
 
