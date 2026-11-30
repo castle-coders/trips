@@ -4,7 +4,7 @@ Do this on the deployed build, with test accounts, on each device below. Tick a 
 
 ## Before you start
 
-- [ ] **PRE-01** Two test accounts: the first an Admin, or an Owner or Editor on a trip that ends in the next 30 days (with a confirmation number on an item), and the second a Viewer on a trip that has confirmation numbers. A third account with no trips is optional (for the empty-banner step).
+- [ ] **PRE-01** Two test accounts: the first an Admin, or an Owner or Editor on a trip that ends in the next 30 days (with a confirmation number on an item), and the second a Viewer on a trip that has confirmation numbers. A third account with no trips is optional (for the empty-banner step). For IP-48, AN-47 and DT-52 you also need the first account to be an Owner of a trip, and one email address per device that is not a Trips user yet.
 - [ ] **PRE-02** The build is deployed and the hosting change is done (the "Trips" Access application covers `<host>/api/*` only). Note the footer text (`v<hash>`) of the build under test.
 - [ ] **PRE-03** Run the operator checks `OP-01` and `OP-02` once.
 - [ ] **PRE-04** For the update step you need a second deploy of any change to `web/`. Plan for it before starting; do it when the step says so.
@@ -63,6 +63,7 @@ Do this on the deployed build, with test accounts, on each device below. Tick a 
 - [ ] **IP-45** With a connection, edit a trip title, edit an itinerary item and change a participant. See: Each saves as before. The Activity section shows each change (as Owner or Editor). Serves: FDD 10 15.
 - [ ] **IP-46** After a new deploy, open the installed app with a connection and wait until it has finished loading. Read the footer ("v<hash>"). Close the app, go offline, open it again and read the footer. See: The footer shows the new build's hash both times (the first launch after a deploy runs the new build; the offline launch runs it once that launch has finished loading). Serves: FDD 10 14.
 - [ ] **IP-47** In the installed app offline (airplane mode or network off) with saved trips, open the Dashboard and select the Past tab. See: The tab lists only trips that ended in the last 3 days, and below it the line "Older trips need a connection." The line is absent when live. Serves: FDD 10 2, 5; FDD 5.5.
+- [ ] **IP-48** With a connection, as an Owner, create an invite on a trip (any name; invites are for Viewers) and copy its link. Open the link in a Safari private tab and sign in with an email address that is not a Trips user yet (a new address on each device). See: The login code arrives. The page shows "You're invited!" with the trip's name and "Join Trip" (or, where `/invite/*` is not behind Access, the Worker's invite page with "Accept Invite"). Joining lands on the trip list, signed in as the new user, with the trip listed. No second login waits for a code that never arrives. Serves: Build review: invite for a new user.
 
 ## Android phone (Chrome, then the installed app)
 
@@ -112,6 +113,7 @@ Do this on the deployed build, with test accounts, on each device below. Tick a 
 - [ ] **AN-44** With a connection, edit a trip title, edit an itinerary item and change a participant. See: Each saves as before. The Activity section shows each change (as Owner or Editor). Serves: FDD 10 15.
 - [ ] **AN-45** After a new deploy, open the installed app with a connection and wait until it has finished loading. Read the footer ("v<hash>"). Close the app, go offline, open it again and read the footer. See: The footer shows the new build's hash both times (the first launch after a deploy runs the new build; the offline launch runs it once that launch has finished loading). Serves: FDD 10 14.
 - [ ] **AN-46** In the installed app offline (airplane mode or network off) with saved trips, open the Dashboard and select the Past tab. See: The tab lists only trips that ended in the last 3 days, and below it the line "Older trips need a connection." The line is absent when live. Serves: FDD 10 2, 5; FDD 5.5.
+- [ ] **AN-47** With a connection, as an Owner, create an invite on a trip (any name; invites are for Viewers) and copy its link. Open the link in a Chrome Incognito tab and sign in with an email address that is not a Trips user yet (a new address on each device). See: The login code arrives. The page shows "You're invited!" with the trip's name and "Join Trip" (or, where `/invite/*` is not behind Access, the Worker's invite page with "Accept Invite"). Joining lands on the trip list, signed in as the new user, with the trip listed. No second login waits for a code that never arrives. Serves: Build review: invite for a new user.
 
 ## Desktop Chrome (a tab, then the installed app)
 
@@ -166,6 +168,7 @@ Do this on the deployed build, with test accounts, on each device below. Tick a 
 - [ ] **DT-49** With a connection, edit a trip title, edit an itinerary item and change a participant. See: Each saves as before. The Activity section shows each change (as Owner or Editor). Serves: FDD 10 15.
 - [ ] **DT-50** After a new deploy, open the installed app with a connection and wait until it has finished loading. Read the footer ("v<hash>"). Close the app, go offline, open it again and read the footer. See: The footer shows the new build's hash both times (the first launch after a deploy runs the new build; the offline launch runs it once that launch has finished loading). Serves: FDD 10 14.
 - [ ] **DT-51** In the installed app offline (airplane mode or network off) with saved trips, open the Dashboard and select the Past tab. See: The tab lists only trips that ended in the last 3 days, and below it the line "Older trips need a connection." The line is absent when live. Serves: FDD 10 2, 5; FDD 5.5.
+- [ ] **DT-52** With a connection, as an Owner, create an invite on a trip (any name; invites are for Viewers) and copy its link. Open the link in a Chrome Incognito window and sign in with an email address that is not a Trips user yet (a new address on each device). See: The login code arrives. The page shows "You're invited!" with the trip's name and "Join Trip" (or, where `/invite/*` is not behind Access, the Worker's invite page with "Accept Invite"). Joining lands on the trip list, signed in as the new user, with the trip listed. No second login waits for a code that never arrives. Serves: Build review: invite for a new user.
 
 ## Acceptance mapping
 

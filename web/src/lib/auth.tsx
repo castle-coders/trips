@@ -199,6 +199,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         result,
         autoSignIn: flight.autoSignIn,
         start: flight.start,
+        // Read at decision time, so it is the page that would be left.
+        pathname: window.location.pathname,
         currentUser: userRef.current,
         dev: import.meta.env.DEV,
         installed: INSTALLED,

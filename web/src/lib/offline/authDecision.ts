@@ -20,6 +20,18 @@ export function isStartReason(reason: FetchReason): boolean {
   return reason === "start";
 }
 
+/**
+ * False on the invite page (`/invite/<token>`), whatever the reason. The sign-in address
+ * (`/api/auth/login`) belongs to the main "Trips" Access application, whose External Evaluation
+ * admits only people who are already users. An invitee is often not one yet, so Access would
+ * never send them a code there and they could not reach the invite. The invite page signs in
+ * through the "Invites & Linking" application instead (`inviteSignInPath`, TDD 10.4).
+ */
+export function pageAllowsAutoSignIn(pathname: string): boolean {
+  // The router matches `/invite/:token` case-insensitively, so this does too.
+  return !pathname.toLowerCase().startsWith("/invite/");
+}
+
 /** What the caller must do besides setting the user and the status. */
 export type AuthEffect = "none" | "sign-in" | "logout-redirect" | "dev-login-reset";
 
@@ -32,6 +44,11 @@ export interface AuthDecisionInput {
   autoSignIn: boolean;
   /** The flight's flag: a `start` call took part in it. A user already on screen is not kept. */
   start: boolean;
+  /**
+   * The path of the page that would be left (`location.pathname` when deciding). The invite page
+   * never signs in by itself (`pageAllowsAutoSignIn`).
+   */
+  pathname: string;
   /** The user on screen now, or null. */
   currentUser: { id: string } | null;
   dev: boolean;
@@ -60,8 +77,14 @@ export function decideAuth(input: AuthDecisionInput): AuthDecision {
     case "signin_needed":
     case "offline": {
       // The only row that calls claim: a signin_needed answer, for a flight that includes a
-      // start or foreground call, outside dev.
-      if (result.kind === "signin_needed" && input.autoSignIn && !dev && input.claim()) {
+      // start or foreground call, outside dev, on a page that may sign in by itself.
+      if (
+        result.kind === "signin_needed" &&
+        input.autoSignIn &&
+        pageAllowsAutoSignIn(input.pathname) &&
+        !dev &&
+        input.claim()
+      ) {
         // The page is about to go to the login: user and status stay as they are.
         return { user: "keep", status: "keep", effect: "sign-in", clearAutoSignIn: false };
       }

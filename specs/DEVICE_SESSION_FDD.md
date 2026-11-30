@@ -47,7 +47,7 @@ Terms:
 ### 4.1 Sign-in today
 
 - The "Trips" Cloudflare Access application covers the whole hostname: the app's files and the API. A request without a valid `CF_Authorization` cookie is redirected to the Access login.
-- Two more Access applications exist on the hostname: a Bypass for `/api/eval/*` and an "Allow Everyone" application for `/api/auth/invite/*` and `/api/auth/link*` (`README.md`, "Cloudflare Access configuration").
+- Two more Access applications exist on the hostname: a Bypass for `/api/eval/*` and an "Allow Everyone" application for `/api/auth/invite/*` and `/api/auth/link*`, and optionally the invite page `/invite/*` (`README.md`, "Cloudflare Access configuration").
 - The Worker does not rely on the edge alone. `authMiddleware` (`api/src/middleware/auth.ts`) verifies the Access token itself, looks the user up by email on every request, and answers `401` when the user is unknown.
 - The repository is public. The web app's source can be read by anyone.
 
@@ -248,7 +248,7 @@ Further points:
 | Trips | `<host>/api/*` | Allow, External Evaluation; Service Auth | Path narrowed from the whole hostname |
 | Trips - Device sessions | `<host>/api/device/*` | Bypass | New |
 | Trips - Eval | `<host>/api/eval/*` | Bypass | Unchanged |
-| Trips - Invites & Linking | `<host>/api/auth/invite/*`, `<host>/api/auth/link*` | Allow, Everyone | Unchanged |
+| Trips - Invites & Linking | `<host>/api/auth/invite/*`, `<host>/api/auth/link*`, optionally `<host>/invite/*` | Allow, Everyone | Unchanged |
 
 Session durations in Access are not changed.
 

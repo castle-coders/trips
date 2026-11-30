@@ -131,14 +131,24 @@ export function FailureScreen() {
 }
 
 /** For the pages that cannot be shown without a connection: Admin and invite. */
-export function NeedsConnection({ onRetry }: { onRetry?: () => Promise<void> | void }) {
+export function NeedsConnection({
+  onRetry,
+  retryOnly = false,
+}: {
+  onRetry?: () => Promise<void> | void;
+  /**
+   * Always the offline variant with Retry, never "Sign in". For the invite page: its sign-in is
+   * not the app's own (`/api/auth/login` admits only existing users), see PWA_TDD 10.4.
+   */
+  retryOnly?: boolean;
+}) {
   const conn = useConnection();
   const { signIn } = useAuth();
   const [retrying, retry] = useBusy(async () => {
     await onRetry?.();
   });
   const [checking, start] = useBusy(() => signIn());
-  const signinNeeded = conn === "signin_needed";
+  const signinNeeded = conn === "signin_needed" && !retryOnly;
   return (
     <Screen
       title={signinNeeded ? "Signed out" : "You're offline"}

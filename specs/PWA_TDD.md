@@ -106,7 +106,7 @@ web/
       Dashboard.tsx          read fallback, Links, install card, saved marks
       TripDetail.tsx         read fallback, read-only mode, write-through
       Account.tsx            Offline section, offline rendering, wipe in link flow
-      AcceptInvite.tsx       NeedsConnection when not live
+      AcceptInvite.tsx       NeedsConnection when not live; its own sign-in (10.4)
   test/                                                                   (new)
     setup.ts, tsconfig.json, helpers.ts
     api.test.ts, offlineSet.test.ts, store.test.ts, sync.test.ts,
@@ -785,6 +785,16 @@ The 5 minute gap is what stops a loop. Two ways to come straight back to a `sign
 
 A `live` start clears the flag, so the next expiry gets its automatic attempt.
 
+*Amended 2026-11-30 (invite fix).* **No automatic sign-in on the invite page.** `decideAuth` takes the page's `pathname` (`run` passes `location.pathname` when it decides) and reaches the sign-in row only when `pageAllowsAutoSignIn(pathname)` is true (`authDecision.ts`). It is false for `/invite/<token>`, matched case-insensitively as the router matches it, for every reason. `claimAutoSignIn` is not called there either, so no attempt is recorded. The sign-in address belongs to the main "Trips" Access application, whose External Evaluation admits only existing users. An invitee is often not one yet, so Access sent them no code there and they could never reach the invite. This was seen on the deployed host and reproduced on the local replica: the invitee signed in at the "Invites & Linking" login, the page's start then went to `/api/auth/login?next=/invite/<token>`, and the main login refused them. The invite page signs in through the "Invites & Linking" application instead:
+- Where `/invite/*` is covered by that application, as on the deployed host, the invitee signs in before the page loads, and the page reads the invite and accepts it as before.
+- Where `/invite/*` is public, the invite read (`GET /auth/invite/<token>`) gets an Access redirect. `AcceptInvite` then replaces the page with `inviteSignInPath(token)` (`/api/auth/invite/<token>`, `lib/invite.ts`), the Worker's own invite page under that application, where the invitee accepts. `inviteFailure(err)` sorts each failure of the read or the accept into one of three outcomes:
+  - `sign-in`: an Access redirect, so go to the invite sign-in. The accept is covered too, for a session that ends while the page is open.
+  - `needs-connection`: the Retry screen. It is `retryOnly`, so it never offers the main "Sign in".
+  - `error`: show the message.
+- The Worker's invite and link pages escape every value they show (trip and user names, emails) and send `HTML_PAGE_HEADERS`: a policy that runs no script, `frame-ancestors 'none'` and `no-store`. Their 2-second return to the app is a `<meta http-equiv="refresh">`, not a script. Before this change, a trip or user name was inserted raw into those pages.
+
+After accepting, the app's next start is on `/`, and its automatic sign-in goes through the main application, which now knows the user.
+
 ## 11. Providers and Pages
 
 ### 11.1 `OfflineProvider`
@@ -844,7 +854,7 @@ This removes today's dead end, where a failed `GET /auth/me` leaves "Authenticat
 
 *Amended 2026-11-29 (PWA swarm, Phase 3).* As built, the "otherwise" row is only reachable while `status` is `loading`, which `ProtectedRoute` shows as "Loading...". The two leftover combinations (`ready` with no user while `live`; `error` while `signin_needed`) render the generic failure line with Retry, so no state is without a control. `SignedOutScreen` offers Sign in as well as Retry. The screens for `no_access`, the failure line and `NeedsConnection` have wording the FDD does not give.
 
-`AdminRoute` renders `NeedsConnection` when the state is not `live`. `AcceptInvite` does the same.
+`AdminRoute` renders `NeedsConnection` when the state is not `live`. `AcceptInvite` does the same, with two differences (10.4, *amended 2026-11-30*). An Access redirect on its own invite read or accept sends it to the invite sign-in. Its `NeedsConnection` is `retryOnly`: it never offers "Sign in", which would go to the main login.
 
 ### 11.3 Dashboard
 
