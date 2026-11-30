@@ -252,6 +252,8 @@ At start:
 | The user backs out of the login, or an automatic attempt was made in the last 5 minutes | No further attempt. The banner says "Signed out" and offers "Sign in". Saved trips stay readable. |
 | The session expires while the app is in use | The app never goes to the login on its own. The banner offers "Sign in". |
 
+*Amended 2026-11-30.* The invite page (`/invite/<token>`) never goes to the sign-in address on its own. That login admits only existing users, and an invitee may not be one yet. The invite page signs in through the "Invites & Linking" application, which admits anyone, and the app's own login works once the invite is accepted (TDD 10.4).
+
 "Sign in" checks the session once more and, if the answer is still an Access redirect, goes to `/api/auth/login?next=<this page>`. The check keeps the installed app's window from navigating into a browser error page when the connection has just dropped. Nobody is thrown onto a login page in the middle of reading an itinerary at a check-in desk. Opening the app there with a connection and an expired session does mean seeing the login first, and backing out of it shows the saved trips. How often that happens depends on the session length. For the installed app that is the subject of `specs/DEVICE_SESSION_FDD.md`.
 
 **Sign-out.**

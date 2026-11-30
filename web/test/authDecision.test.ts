@@ -2,7 +2,7 @@
 // AuthProvider shows. Every row of the TDD 10.2 table is one entry in a table below.
 import { describe, expect, it, vi } from "vitest";
 import { buildMe } from "./helpers";
-import { allowsAutoSignIn, decideAuth, isStartReason, type FetchReason, type AuthDecision, type AuthDecisionInput } from "../src/lib/offline/authDecision";
+import { allowsAutoSignIn, decideAuth, isStartReason, pageAllowsAutoSignIn, type FetchReason, type AuthDecision, type AuthDecisionInput } from "../src/lib/offline/authDecision";
 import type { SessionStart } from "../src/lib/offline/session";
 import { identityOf } from "../src/lib/offline/store";
 
@@ -127,6 +127,7 @@ function run(c: Case) {
     result: c.result,
     autoSignIn: false,
     start: false,
+    pathname: "/",
     currentUser: null,
     dev: false,
     installed: false,
@@ -159,6 +160,8 @@ describe("decideAuth: invariants over every result kind and flag", () => {
   ];
   const bools = [false, true];
   const users = [null, { id: "user-1" }, { id: "user-2" }];
+  const pathnames = ["/", "/trips/t-1", "/invite/x"];
+  const onInvitePage = (pathname: string) => pathname.startsWith("/invite/");
 
   const all: Array<{ label: string; input: Omit<AuthDecisionInput, "claim"> }> = [];
   for (const result of results)
@@ -167,25 +170,27 @@ describe("decideAuth: invariants over every result kind and flag", () => {
         for (const dev of bools)
           for (const installed of bools)
             for (const currentUser of users)
-              all.push({
-                label: `${result.kind}${"user" in result && result.user ? "+user" : ""} auto=${autoSignIn} start=${start} dev=${dev} installed=${installed} cur=${currentUser?.id ?? "none"}`,
-                input: { result, autoSignIn, start, dev, installed, currentUser },
-              });
+              for (const pathname of pathnames)
+                all.push({
+                  label: `${result.kind}${"user" in result && result.user ? "+user" : ""} auto=${autoSignIn} start=${start} dev=${dev} installed=${installed} cur=${currentUser?.id ?? "none"} path=${pathname}`,
+                  input: { result, autoSignIn, start, pathname, dev, installed, currentUser },
+                });
 
-  it("claim is called only for signin_needed with autoSignIn outside dev, and at most once", () => {
+  it("claim is called only for signin_needed with autoSignIn outside dev, off the invite page, and at most once", () => {
     for (const { label, input } of all) {
       const claim = vi.fn(() => false);
       decideAuth({ ...input, claim });
-      const mayClaim = input.result.kind === "signin_needed" && input.autoSignIn && !input.dev;
+      const mayClaim = input.result.kind === "signin_needed" && input.autoSignIn && !input.dev && !onInvitePage(input.pathname);
       expect(claim.mock.calls.length, label).toBe(mayClaim ? 1 : 0);
     }
   });
 
-  it("the sign-in effect needs signin_needed, autoSignIn, not dev and claim true", () => {
+  it("the sign-in effect needs signin_needed, autoSignIn, not dev, not the invite page and claim true", () => {
     for (const { label, input } of all) {
       for (const answer of bools) {
         const d = decideAuth({ ...input, claim: () => answer });
-        const expected = input.result.kind === "signin_needed" && input.autoSignIn && !input.dev && answer;
+        const expected =
+          input.result.kind === "signin_needed" && input.autoSignIn && !input.dev && !onInvitePage(input.pathname) && answer;
         expect(d.effect === "sign-in", `${label} claim=${answer}`).toBe(expected);
         if (d.effect === "sign-in") expect(d).toEqual({ user: "keep", status: "keep", effect: "sign-in", clearAutoSignIn: false });
       }
@@ -220,5 +225,61 @@ describe("which reasons may sign in (criterion 23)", () => {
 
   it("isStartReason is true for start only", () => {
     expect(reasons.filter(isStartReason)).toEqual(["start"]);
+  });
+});
+
+describe("which pages may sign in by themselves (TDD 10.4, invite page)", () => {
+  // The main sign-in admits only existing users, so an invitee must never be sent there by the
+  // automatic sign-in. Every other page keeps it.
+  it.each([
+    ["/invite/3f2b8c1e-0000-4000-8000-000000000000", false],
+    ["/invite/x", false],
+    ["/invite/", false],
+    // The router matches `/invite/:token` case-insensitively.
+    ["/Invite/x", false],
+    ["/INVITE/x", false],
+    ["/", true],
+    ["/trips/3f2b8c1e-0000-4000-8000-000000000000", true],
+    ["/account", true],
+    ["/admin", true],
+    ["/invites", true],
+    ["/invite", true],
+    ["/trips/invite/x", true],
+  ] as const)("pageAllowsAutoSignIn(%s) is %s", (pathname, expected) => {
+    expect(pageAllowsAutoSignIn(pathname)).toBe(expected);
+  });
+
+  // auth.tsx passes the flight's flag as `autoSignIn` and `location.pathname` as `pathname`;
+  // decideAuth applies the page rule itself.
+  function decideOn(pathname: string, reason: FetchReason) {
+    const claim = vi.fn(() => true);
+    const decision = decideAuth({
+      result: { kind: "signin_needed", user: null },
+      autoSignIn: allowsAutoSignIn(reason),
+      start: isStartReason(reason),
+      pathname,
+      currentUser: null,
+      dev: false,
+      installed: false,
+      claim,
+    });
+    return { decision, claim };
+  }
+
+  it.each(["start", "foreground"] as const)(
+    "%s on the invite page: no sign-in, and no attempt is recorded",
+    (reason) => {
+      const { decision, claim } = decideOn("/invite/abc", reason);
+      expect(decision.effect).toBe("none");
+      expect(decision.status).toBe("ready");
+      // claimAutoSignIn records an attempt: the invite page must not use up the 5 minute window.
+      expect(claim).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["start", "foreground"] as const)("%s on any other page still signs in", (reason) => {
+    const { decision, claim } = decideOn("/trips/abc", reason);
+    expect(decision.effect).toBe("sign-in");
+    expect(claim).toHaveBeenCalledTimes(1);
   });
 });

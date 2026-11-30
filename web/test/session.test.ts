@@ -1001,7 +1001,7 @@ describe("signed out elsewhere (TDD 11.7)", () => {
   const redirect = () => fails(apiError("access_redirect"));
   const onScreen = { id: "user-a" };
   const decide = (result: Awaited<ReturnType<typeof startSession>>, currentUser: { id: string } | null = onScreen) =>
-    decideAuth({ result, autoSignIn: false, start: false, currentUser, dev: false, installed: true, claim: () => false });
+    decideAuth({ result, autoSignIn: false, start: false, pathname: "/", currentUser, dev: false, installed: true, claim: () => false });
 
   /** Reproduces what endSession({installed:false}) leaves behind in another window. */
   async function signOutElsewhere() {

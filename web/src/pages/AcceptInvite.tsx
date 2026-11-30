@@ -1,7 +1,18 @@
 import { useState, useEffect } from "react";
 import { useParams } from "react-router-dom";
-import { invitesApi, isConnectionChange, isUnreachable, type InviteInfo } from "../lib/api";
+import { invitesApi, type InviteInfo } from "../lib/api";
+import { inviteFailure, inviteSignInPath } from "../lib/invite";
 import { NeedsConnection } from "../components/ConnectionScreens";
+
+/**
+ * No session for the "Invites & Linking" Access application: a signed-out visitor where
+ * `/invite/*` is public, or a session that ended while the page was open. Sign in there, never
+ * through `signIn()`: that login admits only existing users, and an invitee is often not one yet
+ * (TDD 10.4). `replace`, so Back does not return to a page that would leave again.
+ */
+function goToInviteSignIn(token: string): void {
+  window.location.replace(inviteSignInPath(token));
+}
 
 export function AcceptInvite() {
   const { token } = useParams<{ token: string }>();
@@ -13,6 +24,8 @@ export function AcceptInvite() {
   const [attempt, setAttempt] = useState(0);
   // The read failed on the connection: keep the Retry screen until a read succeeds or gets a real answer.
   const [needsConnection, setNeedsConnection] = useState(false);
+  // The page is on its way to the invite sign-in: keep "Loading..." until it leaves.
+  const [signingIn, setSigningIn] = useState(false);
 
   useEffect(() => {
     if (!token) return;
@@ -23,9 +36,14 @@ export function AcceptInvite() {
         setNeedsConnection(false);
       })
       .catch((err) => {
-        const lost = isConnectionChange(err) || isUnreachable(err);
-        setNeedsConnection(lost);
-        setError(lost ? "" : err.message);
+        const failure = inviteFailure(err);
+        if (failure === "sign-in") {
+          setSigningIn(true);
+          goToInviteSignIn(token);
+          return;
+        }
+        setNeedsConnection(failure === "needs-connection");
+        setError(failure === "needs-connection" ? "" : err.message);
       })
       .finally(() => setLoading(false));
   }, [token, attempt]);
@@ -38,19 +56,27 @@ export function AcceptInvite() {
       await invitesApi.accept(token);
       window.location.href = "/";
     } catch (err) {
+      if (inviteFailure(err) === "sign-in") {
+        setSigningIn(true);
+        goToInviteSignIn(token);
+        return;
+      }
       setError(err instanceof Error ? err.message : "Something went wrong.");
       setAccepting(false);
     }
   };
 
-  if (loading) {
+  if (loading || signingIn) {
     return <p className="py-20 text-center text-gray-400">Loading...</p>;
   }
 
   // Invite details cannot be read without a connection. A form already on screen stays.
+  // `retryOnly`: never the "Sign in" variant, whose button goes to the main login (TDD 10.4).
+  // A retried read that gets an Access redirect goes to the invite sign-in instead.
   if (!info && needsConnection) {
     return (
       <NeedsConnection
+        retryOnly
         onRetry={async () => {
           setError("");
           setLoading(true);
