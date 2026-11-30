@@ -2,20 +2,20 @@
 
 Results of [`PWA_DEVICE_CHECKLIST.md`](PWA_DEVICE_CHECKLIST.md) for build `v35d079e` (`main` at #47), run on 2026-11-29 on an iPhone simulator, an Android emulator and desktop Chrome. Step ids, step wording and the acceptance mapping are the checklist's. As in the checklist, "FDD 10 24" means acceptance criterion 24 of `PWA_FDD.md` section 10. `live` is the app's connection state when the last API call got an answer (FDD 5.4).
 
-The run used a **local replica of the deployed build**, not `<host>`, because the hostname, the test sign-ins and Zero Trust access are not in the repository. The replica serves the same files as the Pages deployment of `35d079e`, byte for byte. It runs the real API Worker and puts a stand-in for Cloudflare Access in front of `/api/*` (see [How the run was done](#how-the-run-was-done)). The steps whose outcome depends on Cloudflare itself are listed under [Still to run on the deployed host](#still-to-run-on-the-deployed-host).
+The run used a **local replica of the deployed build**, not `<host>`, because the hostname, the test sign-ins and Zero Trust access are not in the repository. The replica serves the same files as the Pages deployment of `35d079e`, byte for byte. It runs the real API Worker and puts a stand-in for Cloudflare Access in front of `/api/*` (see [How the run was done](#how-the-run-was-done)). Most of the checks that need no sign-in were then run on `<host>` itself, build `v46a8a08` (see [Deployed host](#deployed-host)). What still needs `<host>` is listed under [Still to run on the deployed host](#still-to-run-on-the-deployed-host).
 
 ## Summary
 
 | Section | Steps | Pass | Partial | Fail |
 |---|---|---|---|---|
 | Before you start (PRE) | 4 | 4 | 0 | 0 |
-| Operator checks (OP) | 2 | 0 | 2 | 0 |
+| Operator checks (OP), on `<host>` | 2 | 1 | 0 | 1 |
 | iPhone (IP) | 47 | 43 | 3 | 1 |
 | Android (AN) | 46 | 43 | 2 | 1 |
-| Desktop Chrome (DT) | 51 | 45 | 4 | 2 |
-| **Total** | **150** | **135** | **11** | **4** |
+| Desktop Chrome (DT) | 51 | 44 | 5 | 2 |
+| **Total** | **150** | **135** | **10** | **5** |
 
-- The paths that matter most work as the FDD says, on all three platforms:
+- On the replica, the paths that matter most work as the FDD says, on all three platforms:
   - install, with no question and no switch;
   - the first sync;
   - a cold start in airplane mode that opens on the saved trips;
@@ -27,13 +27,23 @@ The run used a **local replica of the deployed build**, not `<host>`, because th
   - recovery without a tap;
   - the account-link wipe;
   - the update path.
-- There are **seven product findings**, [F1](#f1-backing-out-of-the-login-after-more-than-5-minutes-sends-the-app-straight-back-to-it) to [F7](#f7-activity-calls-a-restaurant-restaurant-restaurant).
-  - **F1** is the one to act on first. A user who stays on the Access login for more than 5 minutes (for example, waiting for a one-time PIN) and then backs out lands on the login again, which goes against FDD 10 24. It happened on all three platforms.
+- There are **nine product findings**, [F1](#f1-backing-out-of-the-login-after-more-than-5-minutes-sends-the-app-straight-back-to-it) to [F9](#f9-iphone-safaris-tracking-prevention-can-delete-the-record-of-the-automatic-sign-in).
+  - **F1** is the one to act on first. A user who stays on the Access login for more than 5 minutes (for example, waiting for a one-time PIN) and then backs out lands on the login again, which goes against FDD 10 24. It happened on all three platforms, on the replica and on `<host>` with the real Access login, after 6 and after 16 minutes on the login.
   - **F2** needs a check on `<host>`: the account-link flow may never let the user enter the other email.
+  - **F8** is a Cloudflare setting on `<host>`: Web Analytics injects a script into the pages browsers load, which the README forbids (OP-02 fails).
+  - **F9:** in Safari on the iPhone, tracking prevention once deleted the record of the automatic sign-in 1.9 s after it was made, on a first visit to `<host>`, so backing out went straight back to the login. Three later first visits did not repeat it, but they ran under different conditions.
   - **F3 to F7** are low severity: the offline screen after an explicit sign-out, a tab keeping its live page when the connection drops, a stale banner on iOS after the link flow, a "Loading..." flash when the connection returns, and Activity labels such as "Restaurant Restaurant".
-- **The four failed steps** come from F3 (DT-03) and F4 (IP-27, AN-26, DT-30). F4 is a disagreement between the FDD and the TDD. F3 is the code departing on purpose from the FDD, the TDD and the README, by a Gate 3 decision recorded only in `PWA_SWARM_LOG.md`. Neither shows trips or a browser error page, and each has a proposed resolution.
-- **Six of the eleven partial steps** (IP-35, AN-34, DT-38 and IP-39, AN-38, DT-42) come from step wording that a product built to the spec cannot meet (C1, C2). IP-24 is partial because the Simulator's own launch time makes the 10-second limit impossible to judge (C5). The other four are the two operator checks (not run on `<host>`), DT-04 (F3) and DT-16 (desktop fullscreen). [Checklist corrections](#checklist-corrections) C1 to C7 propose new wording for these and a few other steps.
-- **FDD 10 acceptance criteria.** 21 of 24 are met as far as a local run can show, some by the tests alone (4, 9, 11, 16, 23). Criterion 13 is met on Android and desktop and still open for the iPhone, 18 is met except after an explicit sign-out (F3), and 24 is not met in the F1 case. See [Acceptance mapping](#acceptance-mapping).
+- **The table's rows are the replica run's, except the OP rows**, which by definition check `<host>`. The `<host>` results of the other steps are under [Deployed host](#deployed-host); there IP-40 also failed once (F9).
+- **The five failed steps** in the table come from F3 (DT-03), F4 (IP-27, AN-26, DT-30) and F8 (OP-02, on `<host>`). F4 is a disagreement between the FDD and the TDD. F3 is the code departing on purpose from the FDD, the TDD and the README, by a Gate 3 decision recorded only in `PWA_SWARM_LOG.md`. Neither shows trips or a browser error page, and each has a proposed resolution. F8 needs a Cloudflare setting changed, which was not done here.
+- **Six of the ten partial steps** (IP-35, AN-34, DT-38 and IP-39, AN-38, DT-42) come from step wording that a product built to the spec cannot meet (C1, C2). IP-24 is partial because the Simulator's own launch time makes the 10-second limit impossible to judge (C5). The other three are DT-04 (F3), DT-16 (desktop fullscreen) and DT-43 (C8). [Checklist corrections](#checklist-corrections) C1 to C9 propose new wording for these and a few other steps.
+- **FDD 10 acceptance criteria.** 21 of 24 are met as far as a local run can show, some by the tests alone (4, 9, 11, 16, 23). Criterion 13 is met on Android and desktop and still open for the iPhone, 18 is met except after an explicit sign-out (F3), and 24 is not met in the F1 case, on the replica and on `<host>`. See [Acceptance mapping](#acceptance-mapping).
+- **On `<host>`**, with no sign-in (build `v46a8a08`):
+  - F1 and C6 happen with the real Access login.
+  - The precached shell works offline after Pages' `/index.html` redirect.
+  - OP-01 passes and OP-02 fails (F8).
+  - In Safari, IP-40 failed once (F9).
+
+  The steps that need a session (F2, sign-in and sign-out) are still to do: each sign-in needs a person to type a one-time code. See [Deployed host](#deployed-host).
 - The automated suites pass at this commit: `web` 15 files with 794 tests, and `api` 39 files with 1134 tests.
 
 ## How the run was done
@@ -98,7 +108,7 @@ Each device also added a "Never-opened trip" through the API before its first "S
 - **Review and triage.**
   - An independent reviewer then checked each device's results against the evidence.
   - Every failure and weak pass was traced to the FDD, the TDD and the code, and a second reviewer challenged each of those analyses.
-  - The statuses below are the final ones. Ten differ from the runners' own records: IP-24, IP-35, AN-34 and DT-38 (fail to partial), IP-27 and AN-26 (pass to fail), IP-39, AN-38 and DT-42 (pass to partial), and IP-44 (partial to pass, from its supplementary run).
+  - The statuses below are the final ones. Ten differ from the runners' own records: IP-24, IP-35, AN-34 and DT-38 (fail to partial), IP-27 and AN-26 (pass to fail), IP-39, AN-38 and DT-42 (pass to partial), and IP-44 (partial to pass, from its supplementary run). After the deployed-host run, DT-43 was changed from pass to partial (C8).
 - **Supplementary runs.** After the main run:
   - IP-44 and AN-43 were repeated with the team-domain session ended first, so that the link login shows its form, as DT-48 did.
   - The F1 test ran on all three devices.
@@ -110,14 +120,14 @@ Each device also added a "Never-opened trip" through the API before its first "S
 
 ### F1. Backing out of the login after more than 5 minutes sends the app straight back to it
 
-**Severity:** medium. **Seen on:** all three platforms, in a supplementary test.
+**Severity:** medium. **Seen on:** all three platforms: in a supplementary test on the replica, and on `<host>` with the real Access login (see "On `<host>`" below).
 
 **What happened.**
 1. With an expired session, the installed app was opened with a connection. It went to the Access login by itself (FDD 10 22).
 2. It stayed on the login for over 6 minutes (about 6 min 18 s after the automatic attempt), then backed out (iPhone: Close; Android: the X at the top of the login; desktop: history back in the app window, as in DT-41).
 3. Within 3 seconds of backing out (0.1 s on desktop) the app requested `/api/auth/me` (302) and `/api/auth/login?next=%2F` again, and was back on the login.
 
-By the code (not tried), a second back-out right away does show the banner, because the new attempt is then less than 5 minutes old.
+By the code, a second back-out right away does show the banner, because the new attempt is then less than 5 minutes old. On `<host>`, where nothing was saved, a second back-out showed the "Signed out" screen and stayed (see below).
 
 FDD 10 24 and FDD 5.7 (`PWA_FDD.md:390`, `:252`) say a back-out shows the "Signed out" banner with the saved trips, with no further attempt. IP-38, AN-37 and DT-41 passed because they backed out within seconds.
 
@@ -128,11 +138,30 @@ FDD 10 24 and FDD 5.7 (`PWA_FDD.md:390`, `:252`) say a back-out shows the "Signe
 
 TDD 10.4 (`PWA_TDD.md:784`) recognises a back-out only through that 5-minute gap. The FDD sets no time limit.
 
+**On `<host>`.** The same happened on all three devices with the real Access login (nothing saved, so the screen is "Signed out"). The app went back to the login after about 6 and about 16 minutes on it:
+
+| Device (installed app) | Back-out | After 6 min, new attempt | After 16 min, new attempt | How the page came back after 16 min |
+|---|---|---|---|---|
+| iPhone | Close | 0.44 s after the tap | 0.37 s | the same document (not determined further) |
+| Android | the X above the login | 0.23 s | 0.5 s | a reload, navigation type `back_forward`: Chrome reported "bfcache not used: Timeout". The mount's `fetchMe("start")` made the new attempt (inferred from the events and the code). |
+| Desktop | history back (6 min), the window's X (16 min) | 0.15 s | 0.16 s | a new navigation to `/`, type `navigate`. The mount's start check made the new attempt. |
+
+Each time, a second back-out at once showed "Signed out", which stayed. A back-out a few seconds after the attempt stayed on "Signed out" too (the IP-38, AN-37 and DT-41 pattern).
+
 **Resolution.** Decide which document holds:
 - **If the FDD holds,** treat a return to the app's own page that is still `loading` from an automatic attempt as a back-out. For example, the `pageshow` re-check and a mount with navigation type `back_forward` would use a reason that cannot sign in. Fresh launches keep the 5-minute rule. A back-out after 15 minutes or more on the login also runs the foreground check (`OfflineProvider.tsx:297-331`), which can sign in again, so the fix must cover that path too.
 - **Otherwise,** say in FDD 10 24, FDD 5.7 and the README that a back-out is honoured for 5 minutes.
 
 Either way, add a checklist step: wait 6 minutes on the automatic login, then back out.
+
+On `<host>`, after 16 minutes, the page came back three ways:
+- **iPhone:** the same document.
+- **Android:** Chrome reloaded it, with navigation type `back_forward`.
+- **Desktop:** the window's X made a new navigation of type `navigate`. Why is not known. That launch's automatic sign-in had started before its page finished loading, a few minutes after the run cleared Chrome's HTTP cache, and that may have replaced the page's history entry. It was seen once.
+
+A fix keyed only on `pageshow` would miss the Android and desktop returns. One that also covers a mount of type `back_forward` would catch Android's, but not desktop's.
+
+A mark set with the automatic attempt and kept per window should cover all three routes (not tried). sessionStorage, for example, survives navigations in the same window and ends when the window closes, so a fresh launch keeps the 5-minute rule. Whether Safari's tracking prevention (F9) also clears it is not known.
 
 ### F2. The account-link flow may never ask for the other email
 
@@ -244,9 +273,46 @@ Android, which loads a fresh document on return, and desktop both showed "Signed
 - Update AUDIT_TDD's label table.
 - In `auditText.ts`, skip the label when it equals the noun. Stored events then read "changed Restaurant" instead of "Restaurant Restaurant", though they still do not name the item.
 
+### F8. Cloudflare injects its Web Analytics script into the pages on the deployed host
+
+**Severity:** low. **Seen on:** `<host>`, all three devices. **Step:** OP-02 (fail).
+
+**What happened.**
+- A page that a browser loads from the network carries a second script tag, which is not in the build: `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/…" integrity="…" data-cf-beacon='{…,"spa":2}' crossorigin="anonymous">`. The page is 989 bytes; the build's `index.html` is 622.
+- It was there in `/` and `/trips/x` loaded as browser navigations with the worker bypassed, and in the network-served pages on desktop and Android. Loads that ran the script then sent `POST /cdn-cgi/rum`. On the iPhone, Safari's tracking-prevention database lists a `cloudflareinsights.com` script under the site.
+- curl gets no injected script, so a check with curl alone passes.
+- The precached `index.html` is the build's: byte for byte on desktop, and 622 bytes with only the app's own script tag on Android. Pages served offline carry no beacon. Online navigations, which the worker sends to the network first, do.
+
+**Why it matters.**
+- The README's Cloudflare notes say nothing may touch the public files, naming "injected analytics".
+- The script is third-party code running on the origin that holds the saved trips.
+- Its setting `"spa":2` suggests that it also reports page changes inside the app, whose addresses include trip ids. This was not checked: no request body was captured.
+
+**Cause.** Most likely Cloudflare Web Analytics with automatic setup, turned on for the zone or for the Pages project. This is inferred: the Cloudflare dashboard was not opened. The script is not in the repository.
+
+**Resolution.** In the Cloudflare dashboard, turn off Web Analytics, or its automatic setup, for `<host>`. Then repeat OP-02 in a browser (C9).
+
+### F9. iPhone Safari's tracking prevention can delete the record of the automatic sign-in
+
+**Severity:** low. **Seen on:** `<host>`, iPhone Safari, in 1 of 4 first visits. **Step:** IP-40 on `<host>` (fail).
+
+**What happened.**
+- On a first visit, the app made its automatic attempt and stored the time in `offline_auto_signin_at`.
+- 1.9 s later, while the tab moved to the team-domain login, Safari's network process ran a tracking-prevention deletion of script-written storage for the site and for the team domain. The device log shows `deleteAndRestrictWebsiteDataForRegistrableDomains` with "3 domainsToDeleteAllScriptWrittenStorageFor". The record was gone.
+- Backing out 85 s later found no record, so the app made a new attempt at once and was back on the login. A second back-out showed "Signed out"; the new record had survived.
+- Three later first visits ran no deletion. The record survived, and backing out after 4 s and after 40 s showed "Signed out", which stayed. Those visits did not repeat the first one's conditions: to clear the site, each ran Safari's Clear History (all), which also emptied tracking prevention's data. Before the first visit, that data still held the replica run's sites.
+- The installed app's own tracking prevention removed nothing.
+
+**Why it matters.**
+- The 5-minute guard is kept only in localStorage.
+- Safari deleted it within seconds once, on a first visit to a site the person had never tapped. When Safari does this was not established.
+- A person who backs out then to read the page, or to add it to the Home Screen, is sent back to the login. IP-03 needs the app's page, not the login.
+
+**Resolution.** Decide with F1. A guard that does not rest on the stored time alone avoids this. Check that whatever holds the guard survives this deletion.
+
 ## Checklist corrections
 
-For each of these, the product does what its spec says (for C5, as far as can be judged here), and the step needs new wording or a note.
+For each of these, the step needs new wording or a note. Except for C9, the product does what its spec says (for C5, as far as can be judged here). C9 is about how OP-02 checks; the failure itself is F8.
 
 ### C1. IP-35, AN-34, DT-38: the app checks nothing while live
 
@@ -302,7 +368,9 @@ AN-37's relaunch and DT-42's supplementary restart already show this.
 
 **What happens.** Chrome skips the page that redirected to the login, so Back closes the installed app's window. Opening the app again within 5 minutes shows the banner and the saved trips. The X at the top of the login returns to the app with the banner.
 
-**Proposed wording.** Name the control in each step: the X in AN-37 and Close in IP-38. For DT-41, check which control returns to the app (the X in the bar above the login, or keyboard Back); this run went back through DevTools history. Note the Android Back behaviour next to FDD 10 24 and in the README.
+**Proposed wording.** Name the control in each step: the X in AN-37 and Close in IP-38. For DT-41, name the X in the bar above the login, which returned to the app on `<host>`; the replica run went back through DevTools history. Note the Android Back behaviour next to FDD 10 24 and in the README.
+
+On `<host>`, Android Back at the automatic login closed the installed app again, and its task finished. On desktop, the window's own X above the login returned to the app.
 
 ### C7. IP-37, AN-36: "the page it was on"
 
@@ -310,14 +378,32 @@ On the iPhone, and with the Android shortcut used here, a launch always opens th
 
 **Proposed wording.** In IP-37 and AN-36, replace the hint "(open a trip page first if you want to check this: launch from that trip's address)" with "(a launch opens the start page on this platform; the return to a trip page is checked in the previous step)".
 
+### C8. AN-39, DT-43: in a fresh tab, Back may not return to the app
+
+On `<host>`, in a fresh Chrome tab on Android, Back at the automatic login closed the tab. Chrome probably skipped `/`, an entry that navigated away by script without a user gesture; the tab's history was not read. Neither of the other cases tested the back-out itself:
+- With an earlier Trips page in the tab, as in the replica run, Back skipped the page that went to the login and restored `/`, which already showed "Signed out".
+- Opening the site again within 5 minutes showed "Signed out", but that is not a back-out.
+
+On desktop, both runs went back through DevTools history, which does not apply Chrome's skip. A toolbar Back in a fresh tab was not tried.
+
+**Proposed wording.** Add to AN-39 and DT-43: "In Chrome, Back skips a page that went to the login by itself, so in a fresh tab it may close the tab or leave the site. Record what Back does." IP-38, AN-37 and DT-41 then check the screen after a back-out, in the installed app.
+
+### C9. OP-02: curl does not show the injected script
+
+On `<host>`, Cloudflare injected its Web Analytics script only into the pages it sent to browser navigations (F8). curl, and the worker's precache, got the build's page.
+
+**Proposed wording.** "In a desktop tab, open DevTools, Application, Service Workers, tick 'Bypass for network', reload, and read the document's response in the Network panel. See: ... The page has only the app's own script tag."
+
 ## Platform and harness notes
 
-- **Android install over `http`.** Chrome mints no WebAPK for `http://localhost`, so the install produced a Chrome home-screen shortcut: labelled "Trips", opening in a standalone window. Chrome's menu offers "Add to Home screen" rather than "Install app". The shortcut's round icon slightly cuts the tips of the logo's wings. On `<host>` (https), Chrome makes a WebAPK, so check AN-01 and AN-03 there.
-- **Persistent storage (FDD 11 item 4).** `navigator.storage.persisted()` was true in the iOS installed app (Simulator) and false on Android (shortcut) and on desktop Chrome. Physical devices and a WebAPK may answer differently.
+- **Android install over `http`.** Chrome mints no WebAPK for `http://localhost`, so the install produced a Chrome home-screen shortcut: labelled "Trips", opening in a standalone window. Chrome's menu offers "Add to Home screen" rather than "Install app". The shortcut's round icon slightly cuts the tips of the logo's wings. On `<host>` (https), the emulator again got a shortcut, not a WebAPK. Play refused the WebAPK ("WebAPK service unknown_account"); the likely cause is that the emulator has no Google account. Chrome's menu entry was "Add to Home screen", and it opened a dialog titled "Install app". The WebAPK checks need a device with a Google account.
+- **Persistent storage (FDD 11 item 4).** `navigator.storage.persisted()` was true in the iOS installed app (Simulator) and false on Android (shortcut) and on desktop Chrome. Physical devices and a WebAPK may answer differently. On `<host>`, the never-signed-in devices answered `false` before the app had asked. The app asks only after a sync, so that is not an answer.
 - **Desktop fullscreen (DT-16).** macOS undid native fullscreen for the app window because that window, which belongs to the "Trips" app shim, never became the active window (`document.hasFocus()` stayed false), and the driver cannot activate it without the Accessibility permission. The page still went `standalone`, then `fullscreen`, then `standalone`, with no reload and the trip still in the page. Whether the trip stays on screen while fullscreen is held needs a person to check.
 - **Desktop window frame.** There was no screen-recording permission, so the app window's name and icon (DT-06) were read from Chrome's UI tree and from the app shim's icon.
-- **IP-40 (driver artifact).** A first automatic sign-in in Safari requested `/api/auth/login` but never reached the login. The iOS driver's Web Inspector session had paused Safari's cross-site navigation. A later attempt reached the login, and the step passed. This is not a product issue.
+- **IP-40 on the replica (driver artifact).** A first automatic sign-in in Safari requested `/api/auth/login` but never reached the login. The iOS driver's Web Inspector session had paused Safari's cross-site navigation. A later attempt reached the login, and the step passed. This is not a product issue. On `<host>`, IP-40 failed once for another reason (F9).
 - **Clocks.** The Android emulator's clock ran about 0.4 s ahead of the Mac's, so ordering on Android uses the device's own timeline.
+- **iOS Simulator, clearing one site.** In the one trial that checked, Settings, Safari, Advanced, Website Data, Remove deleted the site's cookies but left its localStorage. Safari's Clear History (all) removed the stored attempt record, together with all website data, history and tracking-prevention data (see F9).
+- **Desktop install through DevTools** (deployed run). `PWA.install` left the app's display mode at "browser", so the first launch opened a tab. The run set it to standalone after that first launch, whose automatic attempt it set aside, and before the next.
 
 ## Results by step
 
@@ -326,16 +412,16 @@ On the iPhone, and with the Android shortcut used here, a launch always opens th
 | Step | Result | What was seen | Notes |
 |---|---|---|---|
 | PRE-01 | Pass | Accounts on each device's stack: `owner@trips.test` (Admin; Owner of "Lisbon getaway", which ends in 13 days and has confirmation numbers), `viewer@trips.test` (Viewer on Lisbon), `empty@trips.test` (no trips), plus `other@trips.test`. | Seeded on the replica |
-| PRE-02 | Pass | Footer "v35d079e". The replica serves the Pages deployment of `35d079e` byte for byte (19 files). Its Access stand-in covers `/api/*` only. | The narrowed "Trips" Access application on `<host>` was not checked |
-| PRE-03 | Pass | OP-01 and OP-02 run on the replica and on the public Pages deployment. | Not on `<host>` |
+| PRE-02 | Pass | Footer "v35d079e". The replica serves the Pages deployment of `35d079e` byte for byte (19 files). Its Access stand-in covers `/api/*` only. | On `<host>` (deployed run): without a session, `/`, `/trips/x` and `/sw.js` answer 200, and `/api/*` redirects to the "Log in to Trips" login, so the "Trips" application covers `/api/*` only. `/invite/*` and `/api/auth/link/*` go to the "Trips - Invites & Linking" login. |
+| PRE-03 | Pass | OP-01 and OP-02 run on the replica and on the public Pages deployment, then on `<host>`. | The OP rows below are the `<host>` results |
 | PRE-04 | Pass | Second deploy: a local build `v71333c8` (one-line change under `web/`, never pushed). | No production deploy was made for testing |
 
 ### Operator checks
 
 | Step | Result | What was seen | Notes |
 |---|---|---|---|
-| OP-01 | Partial | On the public Pages deployment and on the replica, `/`, `/trips/x` and `/sw.js` all show `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`. `/sw.js` shows `Cache-Control: no-cache`. | Not run against `<host>`: its zone settings (Browser Cache TTL, anything injected) apply only there. See [Still to run on the deployed host](#still-to-run-on-the-deployed-host). |
-| OP-02 | Partial | `/index.html` answers `308` to `/`. The worker activated with 16 precache entries, the same list as the deployed `sw.js` (desktop storage audit, DT-46). The page source has only the app's own script tag. | Not run against `<host>`. See [Still to run on the deployed host](#still-to-run-on-the-deployed-host). |
+| OP-01 | Pass | On `<host>` (build `v46a8a08`), with curl and as browser navigations, `/`, `/trips/x` and `/sw.js` all show `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`. `/sw.js` shows `Cache-Control: max-age=14400` with edge status `REVALIDATED`, which the step accepts. The registration's `updateViaCache` is `none`. | On the public Pages deployment and on the replica, `/sw.js` showed `Cache-Control: no-cache`. |
+| OP-02 | Fail | On `<host>`, `/index.html` answers `308` to `/`, and the worker is activated with 16 precache entries, none under `/api/`. But the page a browser gets from the network has a script injected by Cloudflare (Web Analytics). | F8, C9. The precached copy is the build's. On the replica, the page source had only the app's own script tag. |
 
 ### iPhone
 
@@ -382,8 +468,8 @@ Simulator: iPhone 17, iOS 27.2. Safari, then the Home Screen web app.
 | IP-37 | Pass | Revoked with the app closed, 55 min after the last automatic attempt. A cold start with a connection went to the login without a tap. After signing in the app was on `/`, the page the launch had opened. | see C7. Checked only at `/` (also the default); a return to a trip page was shown only through the banner's Sign in in IP-36. |
 | IP-38 | Pass | Revoked, waited 300 s, opened the app: the login showed by itself. Going back showed "Signed out. Showing trips saved Nov 29 at 6:14 PM." with Sign in and the saved trips; no return to the login in 50 s. Sign in led to the login. | see F1, C6. Go back = the in-app browser's Close, 8 s after the automatic attempt. |
 | IP-39 | Partial | Session expired: the return after about 16 minutes in the background went to the login once. A second return about 40 s after that attempt made only a session check. Two connection toggles switched between the Offline and Signed out banners and never started a sign-in. | "The second, within 5 minutes, does not" was not testable as written: the second background lasted about 20 s, so only a probe ran; see C2. |
-| IP-40 | Pass | Safari, session expired, nothing saved: opening the site went to the login by itself; backing out showed "Signed out" / "Sign in to open your trips." with Sign in, unchanged for 30 s. Earlier, an automatic attempt when Safari came forward never loaded the login. | See the IP-40 note under Platform and harness notes. The step's navigation was made after that attempt's 5-minute window; back-out = Safari's toolbar Back. |
-| IP-41 | Pass | Signing out in Safari ended only Safari's session. The installed app stayed signed in: live Dashboard, 6 saved trips, and a trip opened live on its own session. iOS keeps Safari's and the Home Screen app's storage and cookies separate; each signs in on its own. |  |
+| IP-40 | Pass | Safari, session expired, nothing saved: opening the site went to the login by itself; backing out showed "Signed out" / "Sign in to open your trips." with Sign in, unchanged for 30 s. Earlier, an automatic attempt when Safari came forward never loaded the login. | See the IP-40 note under Platform and harness notes. The step's navigation was made after that attempt's 5-minute window; back-out = Safari's toolbar Back. On `<host>` it failed once (F9). |
+| IP-41 | Pass | Signing out in Safari ended only Safari's session. The installed app stayed signed in: live Dashboard, 6 saved trips, and a trip opened live on its own session. iOS keeps Safari's and the Home Screen app's storage and cookies separate; each signs in on its own. (On `<host>`, Add to Home Screen did copy one Safari cookie into the app; see To verify, item 1.) |  |
 | IP-42 | Pass | Cache Storage: one precache of 16 build files, none under `/api/`. IndexedDB: only `trips` (6 bundles) and `meta` (owner, last sync), no invite, audit or user list. localStorage: only `offline_owner_id`; the other four `offline_*` keys were unset. | Web Inspector = the Simulator's inspector protocol through Appium, cross-checked on disk. |
 | IP-43 | Pass | App and tab: sign-in went through `/api/auth/login` and back, sign-out reached `/cdn-cgi/access/logout` and the link flow reached `/api/auth/link/<token>`; none was answered with the app's page. The link login quick-redirected as the same user to "Already Linked". | see F2. Not WebKit-specific: the stand-in's team-domain cookie is SameSite=Lax, and Android and desktop logged the same "no session". The Worker's "Confirm Link" button never appeared. |
 | IP-44 | Pass | (supplementary run) With the team-domain session ended first, "Link another email" in the installed app emptied the saved trips (6 to 0 at 03:26:07.031Z) before the login form was served (07.169Z); the form then showed in the app. | see F2, F5. Team-domain session ended by hand first (DT-48 method); in the main run no login showed at all. |
@@ -397,7 +483,7 @@ Emulator: Android 17 (API 37), Google Play image, Chrome 145. Chrome, then the i
 
 | Step | Result | What was seen | Notes |
 |---|---|---|---|
-| AN-01 | Pass | In a signed-in Chrome tab the Dashboard showed the install card with "Install app" and "Not now". Chrome's menu offered "Add to Home screen" as its install entry. Footer "v35d079e" (PRE-02). | Menu clause rests on "Add to Home screen" (no WebAPK on the http origin), which Chrome lists for any site; only a setup run on another origin showed it opens Chrome's install dialog for Trips. |
+| AN-01 | Pass | In a signed-in Chrome tab the Dashboard showed the install card with "Install app" and "Not now". Chrome's menu offered "Add to Home screen" as its install entry. Footer "v35d079e" (PRE-02). | Menu clause rests on "Add to Home screen" (no WebAPK on the http origin), which Chrome lists for any site; only a setup run on another origin showed it opens Chrome's install dialog for Trips. On `<host>` it opened a dialog titled "Install app" for Trips (see Deployed host). |
 | AN-02 | Pass | "Not now" hid the card at once and it stayed hidden after a reload. Account's Offline section still offered "Install app" (Chrome had a prompt to give). | |
 | AN-03 | Pass | Account's "Install app" opened Chrome's install dialog, then the launcher's "Add to home screen". The icon is labelled "Trips"; the logo is masked to a circle with a Chrome badge, both wing tips slightly cut. The app opened in its own standalone window. | A Chrome pinned shortcut, not a WebAPK (http origin). "Not cropped badly" is a judgment: the circle shows about 66% of the icon's width and the badge covers part of the right claw. |
 | AN-04 | Pass | After a full close and a start from the icon with a connection, 30 s later there was no install card and Account had no question or switch about saving. Its Offline section read "5 saved trips on this device." and "Last synced Nov 29, 5:21 PM." | |
@@ -435,7 +521,7 @@ Emulator: Android 17 (API 37), Google Play image, Chrome 145. Chrome, then the i
 | AN-36 | Pass | Revoked with the app closed; a launch 5 min 32 s after the last sign-in (no earlier automatic attempt) went to the Access login by itself. After signing in the app was on /, the page it was opened on, live. | Checked only at /: a launch always opens the start URL; see C7. A return to a trip page via `next=` was shown only by AN-35's manual Sign in. |
 | AN-37 | Pass | Opening the app over 5 min after the last attempt went to the login by itself. The window's X ("Close tab") there returned to "Signed out. Showing trips saved Nov 29, 6:11 PM." with Sign in and the saved trips, and it stayed (probes only). Sign in led to the login. | Pass rests on the X; Android Back at the login closed the app (see C6). The first launch was 4 min 34 s after the revoke, 5 min 42 s after the last attempt. See F1. |
 | AN-38 | Partial | After 15 min 21 s in the background the first return went to the login once. After backing out (X), a return 53 s after that attempt (25 s background) did not. Three connection off/on toggles only switched the banner between Offline and Signed out, with no sign-in. | Not exercised: the 5-minute rule, since a 25 s background cannot trigger the check and the toggles came within 2 min of an attempt; see C2. |
-| AN-39 | Pass | In a Chrome tab with the session revoked, opening the site went to the login by itself. Android Back returned to the tab's previous page (Account), which showed the banner "Signed out." with Sign in and no trips, and stayed there (35 s, probes only). | The tab was given an earlier entry (Account) first: Back skips the auto-redirecting / entry and would close a fresh tab. The "Sign in to open your trips." variant was not seen. |
+| AN-39 | Pass | In a Chrome tab with the session revoked, opening the site went to the login by itself. Android Back returned to the tab's previous page (Account), which showed the banner "Signed out." with Sign in and no trips, and stayed there (35 s, probes only). | The tab was given an earlier entry (Account) first: Back skips the auto-redirecting / entry and would close a fresh tab (C8). The "Sign in to open your trips." variant was not seen. |
 | AN-40 | Pass | Chrome and the app share storage. A sign-out in the tab while the app showed a trip made the hidden app make its own logout trip and show "Signed out" ("You have signed out of Trips.") within about 0.7 s; the store was wiped. Same at its next foreground. | |
 | AN-41 | Pass | Cache Storage: one Workbox precache of 16 build files, none under `/api/`. IndexedDB: only `trips-offline` with `meta` (owner, sync) and `trips` (6 bundles); no invite, audit or user data. localStorage: only `offline_install_card_dismissed` and `offline_owner_id`. | Application panel = a storage dump over remote debugging, in the app and the tab (shared). The other three `offline_*` keys were unset at that moment. |
 | AN-42 | Pass | In the app and a tab, sign-in went through `/api/auth/login` and back, sign-out reached `/cdn-cgi/access/logout` and the link flow reached `/api/auth/link/<token>`; none got the app's page. The link flow ended on "Already Linked", with no login form. | Throwaway link = a generated, never-confirmed token; no throwaway email could be entered as no form showed. See F2. |
@@ -492,7 +578,7 @@ Chrome 158 on macOS 27.2, separate profile. A tab, then the installed app window
 | DT-40 | Pass | With the session revoked while the app was closed, the app was launched at Lisbon getaway's address 5 min 56 s after the last /api/auth/login: it went to the Access login by itself 0.14 s later, with no tap. After signing in it was back on that trip page. | Launched at the trip's URL with Chrome's launch command, as a shortcut does. |
 | DT-41 | Pass | After another revocation and a 6 min wait, the app opened straight onto the login. Going back showed "Signed out. Showing trips saved Nov 29, 6:10 PM." with Sign in and the 5 saved trips, which stayed 90 s with probes only. Sign in led to the login. | Back = DevTools history back, 1.1 s after the automatic attempt, not the window's X or keyboard Back. Sign in reached the login; the runner backed out to keep DT-42's session expired. This back-out came within 5 minutes; one more than 5 minutes after the attempt went back to the login (F1, supplementary test). See C6. |
 | DT-42 | Partial | After 15 min 21 s minimized, the return went to the login once. A second return 1 min 19 s after that attempt did not, nor did a restart within 5 min (supplementary run). Four connection off/on switches, two over 5 min after the attempt, started no sign-in. | Not checkable as written: the 5-minute rule (a 60 s second background cannot sign in either way); only the restart tests it. Background = minimize. See C2. |
-| DT-43 | Pass | With the session revoked and nothing saved, a new tab went to the login by itself; backing out showed "Signed out" with "Sign in to open your trips." and Sign in, which stayed 35 s with no new login. | Nothing saved = store emptied by an app sign-out, then the sign-out flag cleared by one live tab start. Back = DevTools history back. |
+| DT-43 | Partial | With the session revoked and nothing saved, a new tab went to the login by itself; backing out showed "Signed out" with "Sign in to open your trips." and Sign in, which stayed 35 s with no new login. | Nothing saved = store emptied by an app sign-out, then the sign-out flag cleared by one live tab start. Back = DevTools history back, which does not apply Chrome's skip of a page that left by itself, so a toolbar Back is not shown (C8). Changed from pass after the deployed-host run. |
 | DT-44 | Pass | With the app on Lisbon getaway, Sign out in a tab made the app window run the logout itself and show "Signed out" with "You have signed out of Trips." 52 ms later. IndexedDB trips-offline: trips 0 and meta 0 records. |  |
 | DT-45 | Pass | With the app minimized, a tab signed out and in as other@trips.test, emptying the store. At its next foreground and next start the app showed only Oscar Other's Lisbon getaway (editor), saved under his identity; no other trip of the first user appeared. | Both users are on Lisbon getaway, so the pass rests on the store: wiped to 0 at the switch, then 1 trip saved as the new user. Background = minimize. |
 | DT-46 | Pass | Cache Storage held 1 Workbox precache with 16 build files and 0 URLs under /api/. IndexedDB had only trips-offline with meta and trips, and no invite, audit or user-list data. localStorage had only offline_install_card_dismissed and offline_owner_id. | Read over the DevTools protocol, plus a read-only scan of every record. |
@@ -504,11 +590,11 @@ Chrome 158 on macOS 27.2, separate profile. A tab, then the installed app window
 
 ## Acceptance mapping
 
-One row per criterion of `PWA_FDD.md` section 10. Every test that the checklist's mapping names exists, except that the `sw.test.ts` case is now called "does not answer %s (navigation or not), so the worker never serves it". All of them passed in this commit's runs of the `web` suite (15 files, 794 tests) and the `api` suite (39 files, 1134 tests). A verdict says what this local run can show; the list after it says what still needs `<host>` or a physical device.
+One row per criterion of `PWA_FDD.md` section 10. Every test that the checklist's mapping names exists, except that the `sw.test.ts` case is now called "does not answer %s (navigation or not), so the worker never serves it". All of them passed in this commit's runs of the `web` suite (15 files, 794 tests) and the `api` suite (39 files, 1134 tests). The steps and verdicts are the replica run's, except where a row names `<host>`. [Deployed host](#deployed-host) has the `<host>` results. [Still to run on the deployed host](#still-to-run-on-the-deployed-host) lists what still needs `<host>` or a physical device.
 
 | # | A/M | Steps and results | Verdict |
 |---|---|---|---|
-| 1 | M | AN-01, AN-03, DT-01, DT-06, IP-01, IP-03: pass | Met. On Android over `http` the install is a Chrome shortcut, not a WebAPK; check on `<host>`. |
+| 1 | M | AN-01, AN-03, DT-01, DT-06, IP-01, IP-03: pass | Met. On Android the install was a Chrome shortcut, not a WebAPK: over `http` on the replica, and on `<host>` because Play refused the WebAPK (the likely cause: the emulator has no Google account). A WebAPK still needs such a device. |
 | 2 | M | AN-09, AN-25, AN-46, DT-12, DT-29, DT-51, IP-10, IP-26, IP-47: pass | Met. |
 | 3 | M | AN-11, DT-14, IP-12: pass | Met, with a trip that was added through the API and synced but never opened on the device. |
 | 4 | A | none (tests) | Met by the tests. Also seen on the devices: offline, the Past tab listed only the trip that ended yesterday (IP-47, AN-46, DT-51). |
@@ -521,7 +607,7 @@ One row per criterion of `PWA_FDD.md` section 10. Every test that the checklist'
 | 11 | A | none (tests) | Met by the tests. DT-45 (a different user signing in in a tab) also showed no trips of the first user. |
 | 12 | M | IP-36, AN-35, DT-39: pass. IP-35, AN-34, DT-38: partial | Met. After the revocation, the next request brought the banner with Sign in. The trip stayed readable, and Sign in returned to the same page with no loop. The steps' 30-second wait cannot raise the banner while the app is idle and live (C1). |
 | 13 | M | AN-23, DT-27: pass. IP-24: partial | Met on Android (8.4 and 8.6 s from the tap) and desktop (8.4 s from the launch). Open on the iPhone: 11.9 to 12.0 s from the tap on the Simulator, of which 3.6 to 3.8 s was the Simulator's own launch (C5). |
-| 14 | M | AN-45, DT-50, IP-46: pass. OP-01: partial | Met on the replica, with the local second deploy. OP-01 on `<host>` is still to do. |
+| 14 | M | AN-45, DT-50, IP-46: pass. OP-01: pass (on `<host>`) | Met: on the replica with the local second deploy, and OP-01 on `<host>`. |
 | 15 | M | AN-42, AN-44, DT-47, DT-49, IP-43, IP-45: pass | Met. What the link flow does after `/api/auth/link/<token>` is F2. |
 | 16 | A | none (tests) | Met by the tests. |
 | 17 | A | AN-26, DT-30, IP-27: fail | Met by the tests, and on the devices the tab showed no saved trips. The three steps fail on the Dashboard line, which is a separate conflict between the FDD and the TDD (F4). |
@@ -530,8 +616,8 @@ One row per criterion of `PWA_FDD.md` section 10. Every test that the checklist'
 | 20 | M | AN-01, AN-02, AN-04, DT-01, DT-02, DT-05, DT-06, DT-07, IP-01, IP-02, IP-05: pass | Met. |
 | 21 | M | AN-04, AN-05, DT-06, DT-07, DT-08, IP-05, IP-06: pass | Met. |
 | 22 | M | AN-36, DT-40, IP-37: pass | Met. On the iPhone and Android a launch opens the start URL, so "the page it was on" was `/` (C7). On desktop the app was launched at a trip's address and was back on that trip after signing in (DT-40). |
-| 23 | A | AN-38, DT-42, IP-39: partial | Met by the tests. On the devices the app made one attempt after 15 minutes away and none on connection changes, but the steps as written cannot isolate the 5-minute rule (C2). F1 shows a related gap. |
-| 24 | M | AN-37, DT-41, IP-38: pass | Not met in one case: a back-out more than 5 minutes after the attempt goes straight back to the login (F1, on all three platforms). A back-out within 5 minutes behaves as the criterion says. |
+| 23 | A | AN-38, DT-42, IP-39: partial | Met by the tests. On the devices the app made one attempt after 15 minutes away and none on connection changes, but the steps as written cannot isolate the 5-minute rule (C2). F1 shows a related gap. On `<host>`, one connection switch started no sign-in on desktop and on Android. |
+| 24 | M | AN-37, DT-41, IP-38: pass | Not met in one case: a back-out more than 5 minutes after the attempt goes straight back to the login (F1, on all three platforms, on the replica and on `<host>`). A back-out within 5 minutes behaves as the criterion says. |
 
 ## To verify (FDD 11)
 
@@ -540,32 +626,88 @@ One row per criterion of `PWA_FDD.md` section 10. Every test that the checklist'
    - The login opened inside the app window, in an in-app browser with Close, and returned to the standalone window, not to Safari.
    - The session survived closing and reopening the app (IP-04). The App Switcher close did not restart SafariViewService, which hosts the app's web content, so a cookie surviving a process restart was not tested.
 
-   This was with the stand-in. Confirm with the real Access login on `<host>`.
-2. **Sign-in from the installed app.** On all three platforms, a navigation to `/api/auth/login?next=` from a page the worker controls reached the login and came back to `next` inside the app window (IP-04, IP-36, AN-35, DT-39). This was with the stand-in.
-3. **Pages headers.** On the public Pages deployment, `/sw.js` has `Cache-Control: no-cache` and the framing headers. On `<host>`, the zone's Browser Cache TTL may replace `no-cache` (see the README's operator notes), so OP-01 there is still to do.
+   This was with the stand-in. On `<host>`, the installed app asked to sign in, and the real login opened inside it, in the in-app browser with Close. But Safari had never signed in there, so whether the app gets Safari's session was not shown.
+
+   At Add to Home Screen, iOS copied Safari's persistent `CF_AppSession` cookie for `<host>` into the installed app's own cookie store; the team-domain cookie was not copied. If Access's `CF_Authorization` is copied the same way (not checked), a person signed in in Safari may find the installed app signed in. The replica points the other way: its persistent stand-in cookie was on disk in Safari and in the installed app, and the app still asked to sign in. Check with a signed-in install.
+2. **Sign-in from the installed app.** On all three platforms, a navigation to `/api/auth/login?next=` from a page the worker controls reached the login and came back to `next` inside the app window (IP-04, IP-36, AN-35, DT-39). This was with the stand-in. On `<host>`, the automatic sign-in reached the real login inside the app window on all three platforms. The return to `next` needs a sign-in.
+3. **Pages headers.** On the public Pages deployment, `/sw.js` has `Cache-Control: no-cache` and the framing headers. On `<host>`, `/sw.js` has `Cache-Control: max-age=14400` with edge status `REVALIDATED` instead, which the checklist puts down to the zone's Browser Cache TTL (see the README's operator notes). OP-01 accepts it because the registration's `updateViaCache` is `none`. The framing headers are there for curl and for browser navigations.
 4. **Persistent storage.**
    - iOS Simulator, installed app: granted (`true`).
    - Android emulator, Chrome 145, shortcut install: not granted (`false`).
    - Desktop Chrome 158: `false`.
 
-   Confirm on physical devices; a WebAPK may answer differently.
-5. **Pages and `index.html`.** Pages answers `/index.html` with `308` to `/`. The shell saved under that name works: offline deep links load it on all three platforms (IP-26, AN-25, DT-29).
+   Confirm on physical devices; a WebAPK may answer differently. Not answered on `<host>`: the app asks for persistence only after a sync, which needs a sign-in.
+5. **Pages and `index.html`.** Pages answers `/index.html` with `308` to `/`. The shell saved under that name works: offline deep links load it on all three platforms (IP-26, AN-25, DT-29). Confirmed on `<host>`, with no browser error page. On desktop, a tab and the installed app, each at `/` and at `/trips/x`, loaded the precached shell offline. On Android, the installed app at `/` loaded the precached shell, and a tab at `/trips/x` was answered by the worker.
+
+## Deployed host
+
+On 2026-11-29 and 30, most of the checks that need no sign-in were run against `<host>`, build `v46a8a08` (`main` at #49, which adds the invite fix to the build above). They used the same three devices.
+
+- **Nobody signed in.** An Access login needs a one-time code that a person types, so every step that needs a session is still to do (see [Still to run on the deployed host](#still-to-run-on-the-deployed-host)). On the Access login pages, nothing was typed or pressed.
+- **Nothing was saved.** The devices had never been signed in to `<host>`, so a back-out lands on the "Signed out" screen ("Sign in to open your trips."), not on the banner with saved trips.
+- **How the results were checked.** The run had two rounds. In each, one agent per device ran the checks, and an independent reviewer then checked every result against the evidence. The statuses below follow the reviewers' verdicts. A row that covers several devices takes the weakest, and a row is Partial when the step's main "See" needs a sign-in. PRE-02 rests on the operator checks' requests. The evidence, about 640 files, is kept outside the repository.
+- **Offline** was DevTools emulation on desktop and airplane mode on Android. No iPhone check needed it.
+- **Not done, though possible without a sign-in:**
+  - keyboard Back (Cmd+[) in the desktop app window;
+  - the toolbar Back in a fresh desktop tab (DT-43);
+  - F1 in a tab;
+  - DT-42's connection switching in the "Signed out" app window, and the 15-minute background return (IP-39, AN-38, DT-42);
+  - DT-16's fullscreen toggle;
+  - a `navigator.storage.persist()` call (FDD 11 item 4);
+  - IP-40 after a tap on the page;
+  - Android's installed app offline at a deep link.
+
+| Check | Device | Result | What was seen | Notes |
+|---|---|---|---|---|
+| OP-01 | Mac, desktop | Pass | See the OP rows in [Results by step](#operator-checks). | curl and browser navigations agree |
+| OP-02 | Mac, desktop | Fail | `/index.html` answers `308` to `/`. The worker is activated with 16 precache entries. The pages browsers get from the network carry Cloudflare's Web Analytics script. | F8, C9 |
+| PRE-02 | Mac | Pass | Without a session, `/`, `/trips/x` and `/sw.js` answer 200 and `/api/*` redirects to the "Log in to Trips" login. `/invite/*` and `/api/auth/link/*` go to the "Trips - Invites & Linking" login. | Footer `v46a8a08` |
+| F1 | all three, installed app | Fail (reproduced) | After about 6 and about 16 minutes on the real login, a back-out went straight back to it: a new attempt 0.15 to 0.5 s after the back-out, and the login on screen again within 2 s. A second back-out stayed on "Signed out". | See F1, "On `<host>`" |
+| IP-38, AN-37, DT-41 (quick back-out) | all three, installed app | Partial | Opened more than 5 minutes after the last attempt, the app went to the login with no tap. Backing out 1 to 6 s later showed "Signed out", which stayed 60 s or more with only the 30-second probes. | The banner with saved trips needs a sign-in. Back-out: Close on the iPhone, the X on Android, history back on desktop. |
+| IP-37, AN-36, DT-40 (first half) | all three, installed app | Partial | The automatic sign-in reached the real login with no tap, inside the app: the iPhone's in-app browser (Close, address), Android's app window (a slim bar with an X, no Custom Tab), and the desktop app window (no location bar, Close). Safari did not open. | The return after signing in needs a sign-in. |
+| C6 | Android, installed app | Confirmed | Android Back at the automatic login closed the app; its task finished. | |
+| IP-40 | iPhone, Safari | Fail (1 of 4) | First visit: tracking prevention deleted the stored attempt 1.9 s after it was made, so Back 85 s later went straight back to the login. In three more first visits, each after Safari's Clear History (all) had also emptied tracking prevention's data, nothing was deleted, and Back after 4 s or 40 s showed "Signed out", which stayed. | F9 |
+| AN-39 | Android, tab | Partial | In a fresh tab, Back at the login closed the tab. With an earlier Trips page in the tab, or with the site opened again within 5 minutes, the tab showed "Signed out" and stayed. | C8 |
+| DT-43 | Desktop, tab | Partial | Back 21 s after the attempt (DevTools history back) showed "Signed out", with no new attempt in 60 s. | The toolbar Back in a fresh tab was not tried (C8). |
+| IP-03 | iPhone | Pass | Added from the app's "Signed out" page: named "Trips", the logo on a light square. It opens as a web app with no Safari bars. | |
+| IP-04 | iPhone | Not run | The app asked to sign in, and the login opened inside it. Safari had never signed in, so whether the app gets Safari's session is not shown. | [To verify](#to-verify-fdd-11), item 1 |
+| AN-01 | Android | Partial | Chrome's menu offers "Add to Home screen", which opens a dialog titled "Install app". | The card needs a sign-in. |
+| AN-03 | Android | Pass | A Chrome shortcut, not a WebAPK: Play refused the WebAPK ("unknown_account"; the emulator has no Google account). Named "Trips", with the logo in a circle and Chrome's badge. It opens in its own window. | A WebAPK is still to check. |
+| DT-01 | Desktop | Partial | Installable, with "Install Trips" in the address bar. | The card needs a sign-in. |
+| DT-06 | Desktop | Partial | Installed through DevTools: an app window "Trips" with no location bar and the maskable icon. It reloaded itself once. | The card's install and "N saved trips" need a sign-in. |
+| Offline, nothing saved | Desktop | Pass | Offline, a tab and the installed app, each at `/` and at `/trips/x`, showed "You're offline" ("A connection is needed to open Trips.") with Retry. The page came from the precache, with no browser error page. Back online, the app window's online check and a tab's Retry each showed "Signed out" with no reload. No sign-in started, though the last attempt was 44 minutes old. | FDD 10 18, FDD 11 item 5. The DT-03 and DT-04 pattern, without a sign-out. |
+| Offline, nothing saved | Android | Partial | In airplane mode, the installed app at `/` and a tab at `/trips/x` showed "You're offline" with Retry, answered by the worker, with no error page. The app's page was the precached shell. Back online, the app's online check showed "Signed out" within 0.3 s, with no reload and no sign-in. | A Retry pressed before the network was up failed, so Retry itself was not shown to recover (AN-29). |
+| DT-47 (part) | Desktop, tab | Partial | `/api/auth/link/<x>` and `/invite/<x>` are answered by the "Trips - Invites & Linking" login, not by the app's page. | The link flow from Account needs a sign-in. |
+| Sign-out address, no session | Desktop | Partial | `/cdn-cgi/access/logout?returnTo=<host>/` answered `302` straight to `/`, with no team-domain hop. The app showed "Signed out". | With a session (DT-34) it needs a sign-in. |
+| FDD 11 item 4 | all three | Not run | `navigator.storage.persisted()` was `false`, but the app asks only after a sync. | |
 
 ## Still to run on the deployed host
 
-These need `<host>`, and the sign-ins of an Admin or Owner and a Viewer test account:
-
-- **OP-01 and OP-02** on `<host>`, for the zone's settings.
+These need a session. Each sign-in needs a person to type the Access one-time code.
 - **F2:** "Link another email" on each platform. Does Access ask for credentials?
-- **The real Access login and logout:** IP-04, IP-31 to IP-36, AN-30 to AN-35 and DT-34 to DT-39. Check the logout page and `returnTo`, that credentials are asked after a sign-out, and the login inside the installed iOS app.
-- **F1** with the real login page. Deleting the `CF_Authorization` cookie is not enough here, because the team-domain session would let the login return at once. End the team-domain session as well (sign out at `<team>.cloudflareaccess.com/cdn-cgi/access/logout`, or revoke the user in Zero Trust). Then open the app, stay on the login for more than 5 minutes, and back out.
-- **AN-01 and AN-03 over https:** a WebAPK, Chrome's "Install app" menu entry, and the icon.
-- **On physical devices:**
+- **The real sign-in and sign-out:** IP-31 to IP-36, AN-30 to AN-35 and DT-34 to DT-39. Check the logout page and `returnTo` with a session, and that credentials are asked after a sign-out.
+- **FDD 11 items 1 and 2 with a session:**
+  - the return to `next` inside the installed app;
+  - IP-04, with Safari signed in before the install (see the cookie note under [To verify](#to-verify-fdd-11), item 1).
+- **The banner with saved trips** after a back-out (IP-38, AN-37, DT-41), and the return after signing in (IP-37, AN-36, DT-40).
+- **The install cards** (IP-01, AN-01, DT-01) and DT-06's "N saved trips".
+- **IP-48, AN-47 and DT-52**, the invite for a new user. #49 added them to the checklist on `main`, after this run. Not run, by choice: each creates a real user.
+
+These need other hardware:
+- **A WebAPK** (AN-01's "Install app" menu entry and AN-03's icon): a phone or an emulator with a Google account.
+- **Physical devices:**
   - persistence (FDD 11 item 4);
   - IP-24 (C5);
   - IP-25 (C3): does iOS fire `offline` in the installed app?
   - IP-11 (C4).
 
+Also still to do: the checks that need no sign-in but were not done, listed under [Deployed host](#deployed-host).
+
 As decided for this run:
 - the update steps (IP-46, AN-45, DT-50) are not planned on `<host>`, because they need a production deploy, which was not made for testing;
 - revocation there would be simulated by deleting the host's `CF_Authorization` cookie.
+
+Already done on `<host>` (see [Deployed host](#deployed-host)):
+- OP-01 and OP-02;
+- F1, with the real login page;
+- AN-01 and AN-03 over https, as far as an emulator without a Google account allows.
