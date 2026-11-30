@@ -49,6 +49,14 @@ export interface AuthDecisionInput {
    * never signs in by itself (`pageAllowsAutoSignIn`).
    */
   pathname: string;
+  /**
+   * This window was sent to the login (the mark of `markLoginAttemptNow`) and has not signed in
+   * since: the user may have backed out of it. While true the sign-in effect is never returned and
+   * `claim` is not called, for every reason (`start`, `foreground`) and however long ago the attempt
+   * was. A new window has no mark and keeps the 5 minute rule of `claimAutoSignIn` (FDD 5.7, 10 22
+   * and 24).
+   */
+  backedOutOfLogin: boolean;
   /** The user on screen now, or null. */
   currentUser: { id: string } | null;
   dev: boolean;
@@ -77,10 +85,12 @@ export function decideAuth(input: AuthDecisionInput): AuthDecision {
     case "signin_needed":
     case "offline": {
       // The only row that calls claim: a signin_needed answer, for a flight that includes a
-      // start or foreground call, outside dev, on a page that may sign in by itself.
+      // start or foreground call, outside dev, on a page that may sign in by itself, in a window
+      // that has not already been sent to the login.
       if (
         result.kind === "signin_needed" &&
         input.autoSignIn &&
+        !input.backedOutOfLogin &&
         pageAllowsAutoSignIn(input.pathname) &&
         !dev &&
         input.claim()

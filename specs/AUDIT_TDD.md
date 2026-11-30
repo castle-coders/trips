@@ -282,7 +282,7 @@ Allow-lists are the explicit set of columns copied into `before`/`after`. Anythi
 | Entity | Label |
 |---|---|
 | trip | `name` |
-| itinerary | by `type`: Flight `"{airline} {flightNumber} {departureAirport} to {arrivalAirport}"` of leg 0; Lodging `propertyName`; others the first of `name`, `title`, `vendor` present in `content`; fallback `type` |
+| itinerary | by `type`, from `content` (see the itinerary table below); when the type's own fields are all empty, the first of `name`, `title`, `vendor` present in `content`; fallback `type` |
 | expense | `description` |
 | participant | `name` |
 | document | `name` |
@@ -292,6 +292,21 @@ Allow-lists are the explicit set of columns copied into `before`/`after`. Anythi
 | service_identity | `commonName` |
 | oauth_grant | `clientName ?? clientId` |
 | oauth_client | `clientName` |
+
+Itinerary labels name the item as the trip page's itinerary timeline does, in plain text. The name parts are joined by spaces, skipping empty ones; the route `"{from} to {to}"` is added only when both ends are set. Confirmation numbers, ticket numbers, seats, space numbers and licence plates are never part of a label.
+
+| `type` | Label |
+|---|---|
+| Flight | `"{airline} {flightNumber} {departureAirport} to {arrivalAirport}"` of leg 0 |
+| Lodging | `propertyName` |
+| Rail | `"{trainOperator} {trainNumber} {departureStation} to {arrivalStation}"` |
+| Car | `"{rentalCompany} {vehicleType}"` |
+| Restaurant | `restaurantName` |
+| Transport | `"{operator} {departureLocation} to {arrivalLocation}"`, with `transportType` in place of a missing `operator` |
+| Activity | `name` |
+| Parking | `facilityName` |
+
+(amended 2026-11-30, PWA_DEVICE_RESULTS F7: the itinerary label was Flight, Lodging and Parking by type and the first of `name`, `title`, `vendor` for the rest, so Rail, Car, Restaurant and Transport items were labelled with their bare type, and the Activity feed showed an edited restaurant as "changed Restaurant Restaurant". The rule above replaces it for new events; stored labels are not rewritten. The web no longer repeats a label equal to the type noun, so those stored events read "changed Restaurant".)
 
 Labels are stored as plain strings, clipped to 200 characters. The web renders them as text (React escapes by default; no `dangerouslySetInnerHTML` anywhere in the feed).
 
@@ -422,7 +437,7 @@ export const admin = { ..., audit: (q: AdminAuditQuery) => request<AuditPage>(`/
 
 `web/src/lib/auditText.ts` exports `describeEvent(e: AuditEvent): { headline: string; details: Array<{ label: string; from?: unknown; to?: unknown }> }`:
 
-- Headline: `"{actor} {verb} {entityNoun} {entityLabel}"` with a `via {client}` suffix when `channel` is `mcp_oauth`, `mcp_stage1` or `service_token`. Actor is `actorName`. Verbs per action: created, changed, deleted, accepted, merged, linked, unlinked, made primary, revoked. For an `update` with exactly one change the headline inlines it: `"Alice changed Flight UA 123 departure time from 08:10 to 09:45"`.
+- Headline: `"{actor} {verb} {entityNoun} {entityLabel}"` (the label is left out when it equals the noun, ignoring case: amended 2026-11-30, PWA_DEVICE_RESULTS F7) with a `via {client}` suffix when `channel` is `mcp_oauth`, `mcp_stage1` or `service_token`. Actor is `actorName`. Verbs per action: created, changed, deleted, accepted, merged, linked, unlinked, made primary, revoked. For an `update` with exactly one change the headline inlines it: `"Alice changed Flight UA 123 departure time from 08:10 to 09:45"`.
 - Details: one row per `changes` key. `FIELD_LABELS` maps known paths to words (`status` to "status", `content.legs[0].departureTime` to "leg 1 departure time" through a small pattern table, `confirmationNumber` to "confirmation number"). Unknown paths fall back to the raw path. Values are formatted with the helpers in `web/src/lib/format.ts` where the type is known (dates, money), else `JSON.stringify`.
 - Create and delete show the snapshot as a key/value list with the same labels.
 

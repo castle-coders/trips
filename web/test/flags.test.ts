@@ -1,6 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearAutoSignInAt,
+  clearLoginAttemptMark,
+  isLoginAttemptMarked,
+  markLoginAttempt,
   clearOwnerMirror,
   clearSignoutPending,
   clearWipePending,
@@ -19,6 +22,7 @@ import {
   setSignoutPending,
   setWipePending,
 } from "../src/lib/offline/flags";
+import { MemoryStorage } from "./helpers";
 
 function throwingStorage() {
   const boom = () => {
@@ -178,5 +182,62 @@ describe("storage that throws", () => {
       removeItem: () => {},
     });
     expect(setSignoutPending()).toBe(false);
+  });
+});
+
+describe("login attempt mark", () => {
+  // The module keeps a copy of the mark in a variable that outlives a test, so each test clears
+  // it first, and the module-copy tests load a fresh module with vi.resetModules().
+  beforeEach(() => {
+    vi.stubGlobal("sessionStorage", new MemoryStorage());
+    clearLoginAttemptMark();
+  });
+  afterEach(() => clearLoginAttemptMark());
+
+  it("is unset, set, read, cleared", () => {
+    expect(isLoginAttemptMarked()).toBe(false);
+    markLoginAttempt();
+    expect(isLoginAttemptMarked()).toBe(true);
+    expect(sessionStorage.getItem("offline_login_attempt")).toBe("1");
+    clearLoginAttemptMark();
+    expect(isLoginAttemptMarked()).toBe(false);
+    expect(sessionStorage.getItem("offline_login_attempt")).toBeNull();
+  });
+
+  it("is per window: it is not written to localStorage", () => {
+    markLoginAttempt();
+    expect(localStorage.getItem("offline_login_attempt")).toBeNull();
+  });
+
+  it("blocked sessionStorage: read is false, write does not throw, the module copy holds", async () => {
+    vi.resetModules();
+    const fresh = await import("../src/lib/offline/flags");
+    const boom = () => {
+      throw new Error("blocked");
+    };
+    vi.stubGlobal("sessionStorage", { getItem: boom, setItem: boom, removeItem: boom, clear: boom });
+    expect(fresh.isLoginAttemptMarked()).toBe(false);
+    expect(() => fresh.markLoginAttempt()).not.toThrow();
+    expect(fresh.isLoginAttemptMarked()).toBe(true);
+    expect(() => fresh.clearLoginAttemptMark()).not.toThrow();
+    expect(fresh.isLoginAttemptMarked()).toBe(false);
+  });
+
+  it("module copy survives sessionStorage being cleared; a fresh module does not have it", async () => {
+    vi.resetModules();
+    const a = await import("../src/lib/offline/flags");
+    a.markLoginAttempt();
+    sessionStorage.clear();
+    expect(a.isLoginAttemptMarked()).toBe(true);
+    vi.resetModules();
+    const b = await import("../src/lib/offline/flags");
+    expect(b.isLoginAttemptMarked()).toBe(false);
+  });
+
+  it("sessionStorage alone is enough in a fresh module (same window, new document)", async () => {
+    markLoginAttempt();
+    vi.resetModules();
+    const b = await import("../src/lib/offline/flags");
+    expect(b.isLoginAttemptMarked()).toBe(true);
   });
 });

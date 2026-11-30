@@ -128,6 +128,7 @@ function run(c: Case) {
     autoSignIn: false,
     start: false,
     pathname: "/",
+    backedOutOfLogin: false,
     currentUser: null,
     dev: false,
     installed: false,
@@ -171,16 +172,17 @@ describe("decideAuth: invariants over every result kind and flag", () => {
           for (const installed of bools)
             for (const currentUser of users)
               for (const pathname of pathnames)
+                for (const backedOutOfLogin of bools)
                 all.push({
-                  label: `${result.kind}${"user" in result && result.user ? "+user" : ""} auto=${autoSignIn} start=${start} dev=${dev} installed=${installed} cur=${currentUser?.id ?? "none"} path=${pathname}`,
-                  input: { result, autoSignIn, start, pathname, dev, installed, currentUser },
+                  label: `${result.kind}${"user" in result && result.user ? "+user" : ""} auto=${autoSignIn} start=${start} dev=${dev} installed=${installed} cur=${currentUser?.id ?? "none"} path=${pathname} backedOut=${backedOutOfLogin}`,
+                  input: { result, autoSignIn, start, pathname, backedOutOfLogin, dev, installed, currentUser },
                 });
 
   it("claim is called only for signin_needed with autoSignIn outside dev, off the invite page, and at most once", () => {
     for (const { label, input } of all) {
       const claim = vi.fn(() => false);
       decideAuth({ ...input, claim });
-      const mayClaim = input.result.kind === "signin_needed" && input.autoSignIn && !input.dev && !onInvitePage(input.pathname);
+      const mayClaim = input.result.kind === "signin_needed" && input.autoSignIn && !input.dev && !input.backedOutOfLogin && !onInvitePage(input.pathname);
       expect(claim.mock.calls.length, label).toBe(mayClaim ? 1 : 0);
     }
   });
@@ -190,7 +192,7 @@ describe("decideAuth: invariants over every result kind and flag", () => {
       for (const answer of bools) {
         const d = decideAuth({ ...input, claim: () => answer });
         const expected =
-          input.result.kind === "signin_needed" && input.autoSignIn && !input.dev && !onInvitePage(input.pathname) && answer;
+          input.result.kind === "signin_needed" && input.autoSignIn && !input.dev && !input.backedOutOfLogin && !onInvitePage(input.pathname) && answer;
         expect(d.effect === "sign-in", `${label} claim=${answer}`).toBe(expected);
         if (d.effect === "sign-in") expect(d).toEqual({ user: "keep", status: "keep", effect: "sign-in", clearAutoSignIn: false });
       }
@@ -258,6 +260,7 @@ describe("which pages may sign in by themselves (TDD 10.4, invite page)", () => 
       autoSignIn: allowsAutoSignIn(reason),
       start: isStartReason(reason),
       pathname,
+      backedOutOfLogin: false,
       currentUser: null,
       dev: false,
       installed: false,
@@ -281,5 +284,41 @@ describe("which pages may sign in by themselves (TDD 10.4, invite page)", () => 
     const { decision, claim } = decideOn("/trips/abc", reason);
     expect(decision.effect).toBe("sign-in");
     expect(claim).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("backing out of the login (F1)", () => {
+  const base = {
+    result: { kind: "signin_needed", user: null } as SessionStart,
+    pathname: "/trips/abc",
+    dev: false,
+    installed: false,
+  };
+  const flights = [
+    ["start", true],
+    ["foreground", false],
+  ] as const;
+
+  it.each(flights)("%s flight, backed out: no sign-in, claim never called, ready", (_n, start) => {
+    const claim = vi.fn(() => true);
+    const d = decideAuth({ ...base, autoSignIn: true, start, backedOutOfLogin: true, currentUser: null, claim });
+    expect(d.effect).toBe("none");
+    expect(d.status).toBe("ready");
+    expect(d.user).toBe(start ? null : "keep");
+    expect(claim).toHaveBeenCalledTimes(0);
+  });
+
+  it.each(flights)("%s flight, not backed out: claim once and sign in", (_n, start) => {
+    const claim = vi.fn(() => true);
+    const d = decideAuth({ ...base, autoSignIn: true, start, backedOutOfLogin: false, currentUser: null, claim });
+    expect(d.effect).toBe("sign-in");
+    expect(claim).toHaveBeenCalledTimes(1);
+  });
+
+  it("backed out with a user on screen at foreground keeps the user", () => {
+    const claim = vi.fn(() => true);
+    const d = decideAuth({ ...base, autoSignIn: true, start: false, backedOutOfLogin: true, currentUser: { id: "user-1" }, claim });
+    expect(d).toEqual({ user: "keep", status: "ready", effect: "none", clearAutoSignIn: false });
+    expect(claim).not.toHaveBeenCalled();
   });
 });

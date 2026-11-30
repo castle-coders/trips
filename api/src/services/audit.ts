@@ -171,29 +171,54 @@ function firstString(obj: Record<string, unknown>, keys: readonly string[]): str
   return null;
 }
 
+/**
+ * "{a} {b} {from} to {to}": the non-empty name parts, then the route when both ends are set.
+ * Null when nothing is set.
+ */
+function nameAndRoute(names: unknown[], from: unknown, to: unknown): string | null {
+  const parts = names.map(str).filter((s): s is string => s !== null);
+  const route = [str(from), str(to)];
+  if (route[0] !== null && route[1] !== null) parts.push(`${route[0]} to ${route[1]}`);
+  return parts.length ? parts.join(" ") : null;
+}
+
+/**
+ * Names the item the way the trip page's itinerary timeline does, in plain text. Uses only
+ * naming fields of `content` (never confirmation, ticket, seat or plate numbers). A type whose
+ * own fields are all empty falls back to `name`, `title` or `vendor`, then to the type.
+ */
+function itineraryContentLabel(type: string | null, content: Record<string, unknown>): string | null {
+  switch (type) {
+    case "Flight": {
+      const legs = Array.isArray(content.legs) ? content.legs : [];
+      const leg = isRecord(legs[0]) ? legs[0] : null;
+      return leg ? nameAndRoute([leg.airline, leg.flightNumber], leg.departureAirport, leg.arrivalAirport) : null;
+    }
+    case "Lodging":
+      return str(content.propertyName);
+    case "Rail":
+      return nameAndRoute([content.trainOperator, content.trainNumber], content.departureStation, content.arrivalStation);
+    case "Car":
+      return nameAndRoute([content.rentalCompany, content.vehicleType], null, null);
+    case "Restaurant":
+      return str(content.restaurantName);
+    case "Transport":
+      return nameAndRoute([str(content.operator) ?? content.transportType], content.departureLocation, content.arrivalLocation);
+    case "Activity":
+      return str(content.name);
+    case "Parking":
+      return str(content.facilityName);
+    default:
+      return null;
+  }
+}
+
 function itineraryLabel(snapshot: Snapshot): string | null {
   const type = str(snapshot.type);
   const content = isRecord(snapshot.content) ? snapshot.content : null;
   if (content) {
-    if (type === "Flight") {
-      const legs = Array.isArray(content.legs) ? content.legs : [];
-      const leg = isRecord(legs[0]) ? legs[0] : null;
-      if (leg) {
-        const parts = [leg.airline, leg.flightNumber].map(str).filter((s): s is string => s !== null);
-        const route = [leg.departureAirport, leg.arrivalAirport].map(str);
-        if (route[0] !== null && route[1] !== null) parts.push(`${route[0]} to ${route[1]}`);
-        if (parts.length) return parts.join(" ");
-      }
-    } else if (type === "Lodging") {
-      const name = str(content.propertyName);
-      if (name !== null) return name;
-    } else if (type === "Parking") {
-      const name = str(content.facilityName);
-      if (name !== null) return name;
-    } else {
-      const name = firstString(content, ["name", "title", "vendor"]);
-      if (name !== null) return name;
-    }
+    const name = itineraryContentLabel(type, content) ?? firstString(content, ["name", "title", "vendor"]);
+    if (name !== null) return name;
   }
   return type;
 }

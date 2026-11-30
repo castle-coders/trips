@@ -1,5 +1,5 @@
-// Five localStorage flags (TDD 6.2). Storage is read at call time. With
-// storage blocked, reads return the default and writes do nothing.
+// Five localStorage flags (TDD 6.2) and one sessionStorage mark (the login attempt, below). Storage
+// is read at call time. With storage blocked, reads return the default and writes do nothing.
 
 const OWNER_ID = "offline_owner_id";
 const INSTALL_CARD_DISMISSED = "offline_install_card_dismissed";
@@ -107,4 +107,46 @@ export function setAutoSignInSignedOut(): void {
 export function clearAutoSignInAt(): void {
   remove(AUTO_SIGNIN_AT);
   remove(LEGACY_AUTO_SIGNIN_AT);
+}
+
+// The per-window mark of an automatic sign-in attempt (TDD 10.4, amended 2026-11-30). Set right
+// before the page goes to the login, it says: this window has been sent to the login and may have
+// backed out of it. While it is set no automatic sign-in happens in this window, however long ago
+// the attempt was. It lives in sessionStorage (it survives navigations of one window or tab and
+// ends with it) and, as a second copy for a storage that was deleted under the page (F9), in a
+// module variable, which survives a page restored from the back/forward cache and a same-document
+// return. A new window has neither, so a fresh launch keeps the 5 minute rule of
+// `offline_auto_signin_at`.
+const LOGIN_ATTEMPT_MARK = "offline_login_attempt";
+let loginAttemptInMemory = false;
+
+function getSession(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** True when this window went to the login and has not signed in since. */
+export function isLoginAttemptMarked(): boolean {
+  return loginAttemptInMemory || getSession(LOGIN_ATTEMPT_MARK) === "1";
+}
+/** Sets the mark. Call immediately before navigating to the login. */
+export function markLoginAttempt(): void {
+  loginAttemptInMemory = true;
+  try {
+    sessionStorage.setItem(LOGIN_ATTEMPT_MARK, "1");
+  } catch {
+    // ignore: the module variable still holds for this document
+  }
+}
+/** Removes the mark: a start came back `live`. */
+export function clearLoginAttemptMark(): void {
+  loginAttemptInMemory = false;
+  try {
+    sessionStorage.removeItem(LOGIN_ATTEMPT_MARK);
+  } catch {
+    // ignore
+  }
 }

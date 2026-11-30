@@ -15,7 +15,7 @@ import {
 import { autoLoadDecision, type LiveLoadOutcome } from "../lib/offline/pageRules";
 import type { OAuthGrant } from "../lib/types";
 import { Link } from "react-router-dom";
-import { useConnection } from "../lib/offline/connection";
+import { useConnection, getConnectionState } from "../lib/offline/connection";
 import { OfflineSection } from "../components/OfflineSection";
 
 export function Account() {
@@ -23,6 +23,9 @@ export function Account() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // The reduced view has been on screen with no `me`: on return to live it stays until the live
+  // answer arrives, instead of `Loading...` or the error of the reload gap.
+  const [reduced, setReduced] = useState(false);
 
   const [name, setName] = useState("");
   const [profileMsg, setProfileMsg] = useState("");
@@ -33,6 +36,12 @@ export function Account() {
   const [emailErr, setEmailErr] = useState("");
   const [linkStarting, setLinkStarting] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  // The gate released without a navigation (timer or pageshow): the button is usable again.
+  const wasSigningOut = useRef(false);
+  useEffect(() => {
+    if (wasSigningOut.current && !signingOut) setLinkStarting(false);
+    wasSigningOut.current = signingOut;
+  }, [signingOut]);
 
   // Connected apps (OAuth grants)
   const [grants, setGrants] = useState<OAuthGrant[]>([]);
@@ -98,7 +107,11 @@ export function Account() {
       })
       .catch((err) => {
         if (id === loadId.current) lastOutcome.current = isConnectionChange(err) ? "connection" : "failed";
-        if (seq === meSeq.current) setError(err?.message || "Failed to load account");
+        if (seq === meSeq.current) {
+          setError(err?.message || "Failed to load account");
+          // A real failure ends the wait: the error and Retry show. A change of connection does not.
+          if (!isConnectionChange(err) || getConnectionState() === "live") setReduced(false);
+        }
       })
       .finally(() => { if (seq === meSeq.current) setLoading(false); });
 
@@ -182,11 +195,12 @@ export function Account() {
         // by External Evaluation.
         localStorage.removeItem(LINK_TOKEN_KEY);
         localStorage.removeItem(LINK_TOKEN_EXPIRES_KEY);
-        const linkPath = `/api/auth/link/${token}`;
-        // Fetch logout to clear the session cookie, then navigate to the link page
-        fetch("/cdn-cgi/access/logout", { credentials: "include" }).finally(() => {
-          window.location.href = linkPath;
-        });
+        // A top-level navigation, not a fetch: only a top-level request carries the team-domain
+        // cookie, so only it ends the Access session the link login would otherwise reuse. Access
+        // returns to the app's own origin (same Access account), which sends the browser on to the
+        // link page, as `logout` in auth.tsx does for `/`.
+        const returnTo = `${window.location.origin}/api/auth/link/${encodeURIComponent(token)}`;
+        window.location.assign(`/cdn-cgi/access/logout?returnTo=${encodeURIComponent(returnTo)}`);
       }
     } catch (err) {
       setEmailErr((err as Error).message);
@@ -272,7 +286,9 @@ export function Account() {
     </div>
   );
 
-  if (!live) {
+  if (!live && !me && !reduced) setReduced(true);
+
+  if (!live || (reduced && !me)) {
     return (
       <div className="mx-auto max-w-lg px-4 py-6 sm:px-6 sm:py-10">
         {header}

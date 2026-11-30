@@ -411,11 +411,21 @@ export function describeChanges(e: AuditEvent): AuditDetail[] {
   }));
 }
 
+/**
+ * "Restaurant Cervejaria Ramiro". A label that only repeats the noun (the API's fallback when
+ * the item had no name, as in events stored before the per-type labels) is not shown twice.
+ */
+function eventSubject(noun: string, label: string | null | undefined): string {
+  const l = label?.trim();
+  if (!l || l.toLowerCase() === noun.toLowerCase()) return noun;
+  return `${noun} ${l}`;
+}
+
 /** Headline sentence, the "via" client, and the field-level details for an event. */
 export function describeEvent(e: AuditEvent): EventDescription {
   const actor = actorDisplay(e);
   const noun = entityNoun(e);
-  const subject = e.entityLabel ? `${noun} ${e.entityLabel}` : noun;
+  const subject = eventSubject(noun, e.entityLabel);
   const details = describeChanges(e);
   const via = viaLabel(e);
   const currency = eventCurrency(e);

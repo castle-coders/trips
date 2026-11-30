@@ -10,12 +10,16 @@ import {
   SIGNOUT_RETRY_MS,
   claimAutoSignIn,
   clearAutoSignIn,
+  backedOutOfLogin,
+  markLoginAttemptNow,
   endSession,
   startSession,
   type SessionDeps,
 } from "../src/lib/offline/session";
 import { decideAuth } from "../src/lib/offline/authDecision";
 import * as store from "../src/lib/offline/store";
+import { clearLoginAttemptMark } from "../src/lib/offline/flags";
+import { MemoryStorage } from "./helpers";
 
 const NOW = new Date("2026-06-15T12:00:00.000Z");
 const DAY = 86_400_000;
@@ -1001,7 +1005,7 @@ describe("signed out elsewhere (TDD 11.7)", () => {
   const redirect = () => fails(apiError("access_redirect"));
   const onScreen = { id: "user-a" };
   const decide = (result: Awaited<ReturnType<typeof startSession>>, currentUser: { id: string } | null = onScreen) =>
-    decideAuth({ result, autoSignIn: false, start: false, pathname: "/", currentUser, dev: false, installed: true, claim: () => false });
+    decideAuth({ result, autoSignIn: false, start: false, pathname: "/", backedOutOfLogin: false, currentUser, dev: false, installed: true, claim: () => false });
 
   /** Reproduces what endSession({installed:false}) leaves behind in another window. */
   async function signOutElsewhere() {
@@ -1079,5 +1083,44 @@ describe("signed out elsewhere (TDD 11.7)", () => {
     localStorage.setItem(FLAG, "signed_out");
     expect(await startSession(deps(true, ok()))).toEqual({ kind: "live", user: ME_A });
     expect((await snapshot()).owner).toBe("user-a");
+  });
+});
+
+describe("login attempt mark (F1)", () => {
+  // The mark has a module-level copy that outlives a test, so reset it around each one.
+  beforeEach(() => {
+    vi.stubGlobal("sessionStorage", new MemoryStorage());
+    clearLoginAttemptMark();
+  });
+  afterEach(() => clearLoginAttemptMark());
+
+  it("markLoginAttemptNow makes backedOutOfLogin true", () => {
+    expect(backedOutOfLogin()).toBe(false);
+    markLoginAttemptNow();
+    expect(backedOutOfLogin()).toBe(true);
+    expect(sessionStorage.getItem("offline_login_attempt")).toBe("1");
+  });
+
+  it("clearAutoSignIn clears both the 5 minute record and the mark", () => {
+    claimAutoSignIn(NOW);
+    markLoginAttemptNow();
+    clearAutoSignIn();
+    expect(localStorage.getItem("offline_auto_signin_at")).toBeNull();
+    expect(sessionStorage.getItem("offline_login_attempt")).toBeNull();
+    expect(backedOutOfLogin()).toBe(false);
+  });
+
+  it("still reports a back-out when sessionStorage was cleared under the page", () => {
+    markLoginAttemptNow();
+    sessionStorage.clear();
+    expect(backedOutOfLogin()).toBe(true);
+  });
+
+  it("a new document with no mark and a 6 minute old record allows claimAutoSignIn (criterion 22)", async () => {
+    localStorage.setItem("offline_auto_signin_at", new Date(NOW.getTime() - 6 * 60_000).toISOString());
+    vi.resetModules();
+    const fresh = await import("../src/lib/offline/session");
+    expect(fresh.backedOutOfLogin()).toBe(false);
+    expect(fresh.claimAutoSignIn(NOW)).toBe(true);
   });
 });

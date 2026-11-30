@@ -5,7 +5,7 @@ import { offline } from "./offline";
 import { allowsAutoSignIn, decideAuth, isStartReason, type AuthStatus, type FetchReason } from "./offline/authDecision";
 import { getConnectionState } from "./offline/connection";
 import { INSTALLED } from "./offline/env";
-import { claimAutoSignIn, clearAutoSignIn, endSession, startSession, type SessionDeps, type SessionStart } from "./offline/session";
+import { backedOutOfLogin, claimAutoSignIn, clearAutoSignIn, endSession, markLoginAttemptNow, startSession, type SessionDeps, type SessionStart } from "./offline/session";
 import { signIn as goToSignIn } from "./signIn";
 
 const CF_LOGOUT_URL = "/cdn-cgi/access/logout";
@@ -201,6 +201,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         start: flight.start,
         // Read at decision time, so it is the page that would be left.
         pathname: window.location.pathname,
+        // This window went to the login before and has not signed in since: honour the back-out.
+        backedOutOfLogin: backedOutOfLogin(),
         currentUser: userRef.current,
         dev: import.meta.env.DEV,
         installed: INSTALLED,
@@ -212,6 +214,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       switch (decision.effect) {
         case "sign-in":
+          // Immediately before the navigation. Whatever brings this window back (the cache, a
+          // reload, a new navigation) finds the mark and makes no second attempt.
+          markLoginAttemptNow();
           goToSignIn();
           return;
         case "logout-redirect":
@@ -283,7 +288,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (endingRef.current) return;
     await fetchMe("manual");
     if (endingRef.current) return;
-    if (getConnectionState() === "signin_needed") goToSignIn();
+    if (getConnectionState() === "signin_needed") {
+      // The user chose to go. It clears nothing, but a back-out of this login is honoured too.
+      markLoginAttemptNow();
+      goToSignIn();
+    }
   }, [fetchMe]);
 
   const confirmLink = useCallback(async () => {
@@ -422,6 +431,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // As for a logout: a page restored from the back/forward cache, or a navigation that never
     // happens, releases the gate through the pageshow branch or the timer.
     redirectingRef.current = true;
+    // Marked as for any other trip to a login: a back-out then reloads without an automatic trip.
+    markLoginAttemptNow();
     armLogoutTimer();
   }, [armLogoutTimer]);
 

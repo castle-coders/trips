@@ -49,7 +49,8 @@ export function Dashboard() {
 
   const upcomingTrips = trips.filter((t) => !isPastTrip(t));
   const pastTrips = trips.filter(isPastTrip);
-  const listOnScreen = source === "live" && trips.length > 0;
+  // Any list on screen counts, live or saved: a failure shows as a line above it, not instead of it.
+  const listOnScreen = trips.length > 0 && source !== "none";
   const visibleTrips = tab === "upcoming" ? upcomingTrips : pastTrips;
 
   // Automatic live loads are spaced (TDD 11.7). When the last live load started, how it ended, and
@@ -57,6 +58,8 @@ export function Dashboard() {
   const lastStartAtRef = useRef<number | null>(null);
   const lastOutcomeRef = useRef<LiveLoadOutcome | null>(null);
   const liveUserRef = useRef<string | null>(null);
+  // The user whose saved list is on screen. A return to live reloads in the background over it.
+  const savedUserRef = useRef<string | null>(null);
   const explicitRef = useRef(false);
   // The running live load belongs to the page instance, not to one run of the effect: a rerun
   // (StrictMode, a blip, `tick`) keeps waiting for it. Only unmount, or a newer load, retires it.
@@ -92,6 +95,7 @@ export function Dashboard() {
 
     userIdRef.current = userId ?? null;
     const liveOnScreen = !!userId && liveUserRef.current === userId;
+    const savedOnScreen = !!userId && savedUserRef.current === userId;
 
     if (conn === "live") {
       const explicit = explicitRef.current;
@@ -111,8 +115,9 @@ export function Dashboard() {
         lastOutcomeRef.current = "running";
         // The load is still the current one, the page is mounted and the user is the same.
         const writesAtStart = writeRef.current;
-        // A reload with a live list on screen runs in the background: no `Loading...`.
-        const background = liveOnScreen;
+        // A reload with a live or saved list of this user on screen runs in the background: no
+        // `Loading...`, the list stays (TDD 11.7).
+        const background = liveOnScreen || savedOnScreen;
         const valid = () =>
           mountedRef.current && loadRef.current === load && userIdRef.current === load.userId;
         void Promise.resolve().then(() => {
@@ -135,6 +140,7 @@ export function Dashboard() {
             }
             lastOutcomeRef.current = "ok";
             liveUserRef.current = load.userId;
+            savedUserRef.current = null;
             setTrips(sortTrips(data));
             setSource("live");
             setError("");
@@ -151,8 +157,10 @@ export function Dashboard() {
           });
       } else if (decision.kind === "wait") {
         // Show the error with Retry now, and try again once when the gap is over.
+        // With a list on screen the timer reloads by itself and nothing failed in this live period.
+        const listShown = liveOnScreen || savedOnScreen;
         settle(() => {
-          setError((e) => e || "Failed to load trips");
+          if (!listShown) setError((e) => e || "Failed to load trips");
           setLoading(false);
         });
         timer = setTimeout(() => setTick((n) => n + 1), decision.ms);
@@ -176,6 +184,7 @@ export function Dashboard() {
           const bundles = await offline.listBundles(userId!);
           if (!current() || getConnectionState() === "live") return;
           liveUserRef.current = null;
+          savedUserRef.current = userId!;
           setTrips(sortTrips(bundles.map((b) => b.trip)));
           setSource("saved");
           setError("");
@@ -185,6 +194,7 @@ export function Dashboard() {
     } else if (installed && userId) {
       offline.listBundles(userId).then((bundles) => {
         if (!current()) return;
+        savedUserRef.current = userId;
         setTrips(sortTrips(bundles.map((b) => b.trip)));
         setSource("saved");
         setError("");
@@ -202,7 +212,10 @@ export function Dashboard() {
 
   const retry = useCallback(() => {
     explicitRef.current = true;
-    if (liveUserRef.current === null || liveUserRef.current !== userIdRef.current) setLoading(true);
+    const onScreen = liveUserRef.current ?? savedUserRef.current;
+    // Visible feedback: the error line goes now and comes back if the load fails again.
+    setError("");
+    if (onScreen === null || onScreen !== userIdRef.current) setLoading(true);
     setRetryCount((n) => n + 1);
   }, []);
 
@@ -243,7 +256,7 @@ export function Dashboard() {
               Admin
             </Link>
           )}
-          {canEdit && conn === "live" && (
+          {canEdit && conn === "live" && source !== "saved" && (
             <button
               onClick={() => setShowCreate(true)}
               className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover"
@@ -261,7 +274,7 @@ export function Dashboard() {
         </div>
       </div>
 
-      {showCreate && canEdit && conn === "live" && (
+      {showCreate && canEdit && conn === "live" && source !== "saved" && (
         <form
           onSubmit={handleCreate}
           className="mb-6 flex flex-col gap-3 rounded-lg border border-gray-200 bg-white p-4 sm:flex-row"

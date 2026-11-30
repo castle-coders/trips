@@ -277,6 +277,18 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [userId, authStatus, ending, refresh]);
 
+  // Row: a page restored from the back/forward cache. No code ran while it was away, and the store
+  // may have changed (the account-link flow wipes it before the login): read it again so the banner
+  // does not claim saved trips that are gone. Never during a sign-out, as every refresh.
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted || endingRef.current) return;
+      void refresh();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [refresh]);
+
   // The first value of `persisted`.
   useEffect(() => {
     if (!INSTALLED) return;
