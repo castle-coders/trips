@@ -8,18 +8,39 @@ import { mergeAccountsD1 } from "../lib/merge";
 import { recordEvent } from "../services/audit";
 import { listUserEmails, setPrimaryEmail, unlinkEmail, updateProfile } from "../services/users";
 import { OAUTH_NOT_CONFIGURED, getGrant, isOAuthConfigured, listGrantsForUser, revokeAllGrantsForUser, revokeGrant } from "../oauth/grants";
+import { escapeHtml } from "../oauth/http";
 
 const app = new OpenAPIHono<Env>();
 
 // ── HTML helpers ─────────────────────────────────────────────
 
-function htmlPage(title: string, body: string): Response {
+/**
+ * Headers of every server-rendered page here (invites, account linking). These pages show
+ * user-written text (trip and user names, emails), so every interpolated value goes through
+ * `escapeHtml`, and the policy runs no script at all: a missed escape still cannot execute.
+ * No `form-action`: Chrome applies it to the redirect after a submit, and Access may answer an
+ * expired session's POST with a redirect to its login (see `oauth/http.ts`).
+ */
+export const HTML_PAGE_HEADERS: Record<string, string> = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Cache-Control": "no-store",
+};
+
+/**
+ * A server-rendered page. `body` is trusted markup: callers escape every value they put in it.
+ * `refreshTo` sends the browser on after 2 seconds without a script (the policy allows none).
+ */
+function htmlPage(title: string, body: string, opts: { refreshTo?: string } = {}): Response {
+  const refresh = opts.refreshTo ? `\n  <meta http-equiv="refresh" content="2;url=${escapeHtml(opts.refreshTo)}">` : "";
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${title} — Trips</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">${refresh}
+  <title>${escapeHtml(title)} — Trips</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f5f5; color: #1a1a1a; display: flex; justify-content: center; align-items: center; min-height: 100vh; padding: 1rem; }
@@ -36,13 +57,11 @@ function htmlPage(title: string, body: string): Response {
   <div class="card">${body}</div>
 </body>
 </html>`;
-  return new Response(html, {
-    headers: { "Content-Type": "text/html; charset=utf-8" },
-  });
+  return new Response(html, { headers: HTML_PAGE_HEADERS });
 }
 
 function htmlError(title: string, message: string, status = 404): Response {
-  const res = htmlPage(title, `<h1 class="error">${title}</h1><p>${message}</p>`);
+  const res = htmlPage(title, `<h1 class="error">${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>`);
   return new Response(res.body, { status, headers: res.headers });
 }
 
@@ -117,9 +136,9 @@ app.openapi(
     if (accept.includes("text/html")) {
       return htmlPage("Accept Invite", `
         <h1>You're invited!</h1>
-        <p><strong>${inviterName}</strong> invited you to join <strong>${tripName}</strong> as ${invite.role}.</p>
-        <p class="meta">Expires ${new Date(invite.expiresAt).toLocaleDateString()}</p>
-        <form method="POST" action="/api/auth/invite/${token}/accept">
+        <p><strong>${escapeHtml(inviterName)}</strong> invited you to join <strong>${escapeHtml(tripName)}</strong> as ${escapeHtml(invite.role)}.</p>
+        <p class="meta">Expires ${escapeHtml(new Date(invite.expiresAt).toLocaleDateString())}</p>
+        <form method="POST" action="/api/auth/invite/${escapeHtml(encodeURIComponent(token))}/accept">
           <button type="submit" class="btn">Accept Invite</button>
         </form>
       `);
@@ -199,11 +218,10 @@ app.openapi(
       const tripRows = await db.select({ name: trips.name }).from(trips).where(eq(trips.id, invite.tripId)).limit(1);
       const tripName = tripRows[0]?.name ?? "the trip";
       return htmlPage("Invite Accepted", `
-        <h1>Welcome to ${tripName}!</h1>
+        <h1>Welcome to ${escapeHtml(tripName)}!</h1>
         <p>You've joined the trip. Redirecting you to the app...</p>
         <a href="/" class="btn">Go to Trips</a>
-        <script>setTimeout(() => window.location.href = "/", 2000);</script>
-      `);
+      `, { refreshTo: "/" });
     }
 
     return c.json(
@@ -751,9 +769,9 @@ app.get("/link/:token", async (c) => {
 
   return htmlPage("Link Accounts", `
     <h1>Link Your Account</h1>
-    <p>You're about to link your email <strong>${identity.email}</strong> to the account owned by <strong>${dest.name}</strong> (${dest.email}).</p>
+    <p>You're about to link your email <strong>${escapeHtml(identity.email)}</strong> to the account owned by <strong>${escapeHtml(dest.name)}</strong> (${escapeHtml(dest.email)}).</p>
     <p>Your current account will be merged into theirs.</p>
-    <form method="POST" action="/api/auth/link/${token}/confirm">
+    <form method="POST" action="/api/auth/link/${escapeHtml(encodeURIComponent(token))}/confirm">
       <button type="submit" class="btn">Confirm Link</button>
     </form>
   `);
@@ -813,8 +831,7 @@ app.post("/link/:token/confirm", async (c) => {
       <h1>Accounts Linked</h1>
       <p>Your accounts have been merged successfully. Redirecting you to the app...</p>
       <a href="/" class="btn">Go to Trips</a>
-      <script>setTimeout(() => window.location.href = "/", 2000);</script>
-    `);
+    `, { refreshTo: "/" });
   } catch (err: any) {
     console.error("[link] Error:", err.message, err.stack);
     return htmlError("Error", "Something went wrong while linking accounts. Please try again.", 500);
