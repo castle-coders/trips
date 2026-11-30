@@ -385,7 +385,7 @@ Only `index.ts`, `OfflineProvider.tsx`, `auth.tsx` and `install.ts` read `INSTAL
 
 ### 6.2 Flags
 
-`web/src/lib/offline/flags.ts` wraps five `localStorage` keys (four in the table below, and `offline_wipe_pending` from 7.5). `offline_signout_pending` holds `"1"` or the time of the last trip to the logout (10.1), and `offline_auto_signin_at` holds a time or `signed_out`. Every access is in `try`/`catch`: with storage blocked, reads return the default and writes do nothing.
+`web/src/lib/offline/flags.ts` wraps five `localStorage` keys (four in the table below, and `offline_wipe_pending` from 7.5) and one `sessionStorage` key, `offline_login_attempt`. `offline_signout_pending` holds `"1"` or the time of the last trip to the logout (10.1), and `offline_auto_signin_at` holds a time or `signed_out`. Every access is in `try`/`catch`: with storage blocked, reads return the default and writes do nothing.
 
 | Key | Value | Written | Read |
 |---|---|---|---|
@@ -393,6 +393,7 @@ Only `index.ts`, `OfflineProvider.tsx`, `auth.tsx` and `install.ts` read `INSTAL
 | `offline_install_card_dismissed` | `"1"` | `InstallCard` | `InstallCard` |
 | `offline_signout_pending` | `"1"` | `endSession` | `startSession` |
 | `offline_auto_signin_at` | ISO time of the last automatic sign-in attempt | `claimAutoSignIn`. Removed by `clearAutoSignIn`. | `claimAutoSignIn` (10.4) |
+| `offline_login_attempt` (`sessionStorage`, per window) | `"1"` | Set immediately before every navigation to a login (10.4). Cleared by a `live` start. | The sign-in decision (10.2, 10.4) |
 
 The shell release kept this guard under the key `auto_signin_at` (milliseconds). `clearAutoSignIn` also removes that old key, so it does not stay behind in `localStorage`.
 
@@ -675,7 +676,7 @@ export function endSession(deps: SessionDeps): Promise<"logout_redirect" | "sign
 | Result | Action | Returns |
 |---|---|---|
 | `200` | Step 4 | `live` with the response |
-| Unreachable | | `offline` with the saved identity (installed) or `null` (tab, or nothing saved) |
+| Unreachable | | `offline` with the saved identity (installed) or `null` (tab, or nothing saved). *Amended 2026-11-30 (device checklist)*: `signed_out` instead when a sign-out is recorded (`offline_auto_signin_at` holds `signed_out`) and there is no saved identity, in a tab too (`session.ts`, `signOutRecorded`). The screen is "Signed out" with Sign in and Retry, and it stays after Retry while unreachable. |
 | Access redirect | | `signin_needed`, same `user` rule |
 | `401` or `404` | `wipe()`, by the rule in 8.4 | `no_access` |
 | Anything else | | `error` |
@@ -721,8 +722,8 @@ The check exists because `/cdn-cgi/access/logout` is not handled by the worker. 
 
 | `kind` | `user` | `status` | Also |
 |---|---|---|---|
-| `live` | the response | `ready` | `clearAutoSignIn()`. The existing link-token block runs, unchanged |
-| `signin_needed`, reason `start` or `foreground`, and `claimAutoSignIn(now)` is true | unchanged | unchanged | `signIn()` (10.4) |
+| `live` | the response | `ready` | `clearAutoSignIn()` (which also clears the mark). The existing link-token block runs, unchanged |
+| `signin_needed`, reason `start` or `foreground`, the window's `offline_login_attempt` mark not set, and `claimAutoSignIn(now)` is true | unchanged | unchanged | `signIn()` (10.4) |
 | `offline`, or `signin_needed` otherwise | saved identity or `null` | `ready` | |
 | `no_access` | `null` | `no_access` | |
 | `signed_out` | `null` | `signed_out` | |
@@ -784,6 +785,8 @@ export function clearAutoSignIn(): void;
 The 5 minute gap is what stops a loop. Two ways to come straight back to a `signin_needed` start are a user who closes the login and a login that fails. In each the second start finds a recent attempt, makes none, and shows the banner with the saved trips. The flag is in `localStorage` and not `sessionStorage`, because it is not known whether iOS keeps one browsing context across the trip to the login page.
 
 A `live` start clears the flag, so the next expiry gets its automatic attempt.
+
+*Amended 2026-11-30 (device checklist)*. **Any back-out is honoured.** The 5 minute gap alone recognised a back-out only when it came within 5 minutes, so a user who waited on the Access login for 6 minutes (a one-time PIN) and then backed out was sent straight back to it, by the `pageshow` re-check, by a mount of type `back_forward`, or by the foreground check. The guard now has two parts: the record in `localStorage` (unchanged, the 5 minute rule across windows and launches) and a per-window mark, `offline_login_attempt` in `sessionStorage` (accessors in `flags.ts`), with a second copy in a module variable so a return to the same document still sees it if storage was cleared. The mark is set immediately before every navigation to a login: the automatic attempt, a manual "Sign in" tap and the account-link flow (`endForLink` marks the window after the wipe) alike, so a back-out after any of them is honoured. While it is set, no automatic sign-in happens in that window for any reason (start or the 15 minute foreground return) and the user sees "Signed out" with Sign in. A `live` start (a successful sign-in) clears the mark and the 5 minute record. A new window starts without the mark, so the record alone decides there (FDD 10 22 unchanged). This amends the remark above that `sessionStorage` is not used: the record stays in `localStorage`, and the mark is an extra guard. If a platform restored `sessionStorage` across a relaunch of a killed app, the relaunch would show "Signed out" and not make its one attempt: fail-safe, but a departure from criterion 22, so the phone steps IP-49 and AN-48 check it. On desktop Chrome a restored session, "reopen closed window" or "duplicate tab" carries `sessionStorage`, so such a window shows "Signed out" instead of its one attempt (fail-safe); DT-53 records what was seen. Whether the mark survives Safari's tracking-prevention deletion (F9) is not established.
 
 *Amended 2026-11-30 (invite fix).* **No automatic sign-in on the invite page.** `decideAuth` takes the page's `pathname` (`run` passes `location.pathname` when it decides) and reaches the sign-in row only when `pageAllowsAutoSignIn(pathname)` is true (`authDecision.ts`). It is false for `/invite/<token>`, matched case-insensitively as the router matches it, for every reason. `claimAutoSignIn` is not called there either, so no attempt is recorded. The sign-in address belongs to the main "Trips" Access application, whose External Evaluation admits only existing users. An invitee is often not one yet, so Access sent them no code there and they could never reach the invite. This was seen on the deployed host and reproduced on the local replica: the invitee signed in at the "Invites & Linking" login, the page's start then went to `/api/auth/login?next=/invite/<token>`, and the main login refused them. The invite page signs in through the "Invites & Linking" application instead:
 - Where `/invite/*` is covered by that application, as on the deployed host, the invitee signs in before the page loads, and the page reads the invite and accepts it as before.
@@ -930,11 +933,13 @@ Both reviewers refused the gate. The rules below replace the text of 11.2 to 11.
 
 **Signed out elsewhere.** In `session.ts`, an Access redirect that arrives while a sign-out is recorded returns `signed_out`, not `signin_needed`: in step 1 (the pending flag), and in step 3 when `offline_auto_signin_at` holds `signed_out`. `decideAuth` clears the user for `signed_out`, so pages in every window unmount.
 
+*Amended 2026-11-30 (device checklist)*. The unreachable start follows the same rule: with a sign-out recorded and nothing saved, `startSession` returns `signed_out` and not `offline` (table in 10.1). A tab opened offline after an explicit sign-out shows "Signed out" with Sign in and Retry. Retry while unreachable keeps it. Sign in while unreachable checks the session, finds no connection and shows "Could not sign in yet. Check your connection and try again."
+
 **Recovery and the sync cap.** At the cap of 11.1 one recovery start is allowed, then none until a complete sync, a foreground or a user change. Before, every 30 second probe counted as a recovery and the cap never held.
 
 **In-flight loads.** A live load in flight is retired only by a change of trip or user, or by unmount. A rerun of the effect while it runs (a state flip, React's double run in development) leaves it alone, and its answer is applied when it arrives: as live data when the state is `live`, read-only through `notLiveView` when it is not. Before, every flip threw the load away and the page showed an error for up to 15 seconds on a working connection.
 
-**The Dashboard keeps a live list too.** When the state leaves `live` with a live list on screen, the list stays, in a tab while a user is set and in the installed app while the store still belongs to the user. The saved list is for a start while not `live`. A background reload does not blank a visible list.
+**The Dashboard keeps a live list too.** When the state leaves `live` with a live list on screen, the list stays, in a tab while a user is set and in the installed app while the store still belongs to the user. The saved list is for a start while not `live`. A background reload does not blank a visible list. *Amended 2026-11-30 (device checklist)*: this now holds for a saved list too. When the connection returns, the saved Dashboard list is kept while the live answer loads, and "+ New Trip" shows only with live data. *Amended 2026-11-30 (device checklist)*: when the state returns to `live` with a saved list on screen, the list stays, read-only, while the live answer loads. If that load fails, the error line with Retry shows above the kept list, with no full error screen, and inside the 15 second gap no error shows at all. The create form, like "+ New Trip", needs live data.
 
 **Forms and role.** Forms stay gated by role, though not by connection: a lost role closes an open form, a lost connection keeps it with its draft and a disabled submit. The submit handlers also refuse while disabled.
 
@@ -1027,6 +1032,8 @@ The phases follow FDD 9.
 ## 15. Open Items
 
 1. **After sign-out in the installed app.** Decided 2026-11-28: sign-out keeps the full navigation. Step 2 of sign-out navigates to the Access logout page, which is outside the app's scope. What a standalone window shows there, and how the user gets back, differs by platform and is looked at during the device checks. Should it strand the user, the alternative is the pattern the account-link flow already uses: `fetch` the logout URL, then `location.replace("/")`. That alternative has a catch. Cloudflare's two logout URLs differ in which domain's cookie they delete, and a background request may clear only the application cookie and leave the session on the team domain. "Sign in" would then let the next person in without credentials. Before switching, confirm on each platform that sign-in after a fetch-based sign-out asks for credentials. Check with FDD 11.1.
+
+   *Amended 2026-11-30 (device checklist)*. **Closed for the account-link flow.** The link flow no longer uses the `fetch` pattern. `Account.tsx` ends the session with a top-level navigation to `/cdn-cgi/access/logout?returnTo=<origin>/api/auth/link/<token>` after emptying the device, because only a top-level request carried the team-domain cookie on all three platforms in the device run (`specs/PWA_DEVICE_RESULTS.md`, F2). Whether the login then asks for credentials is a step of the device checklist (IP-44, AN-43, DT-48), still to be run on the deployed host. Sign-out itself keeps the full navigation, as decided.
 2. **Font subsets.** All seven Inter subsets are precached (218 kB). Limiting the precache to `latin` and `latin-ext` with `globIgnores` would save 85 kB and leave other scripts to the system font offline.
 3. **Tests in CI.** `deploy-web.yml` does not run tests, and neither does the API's deploy workflow. A `npm test` step before the build is cheap to add once the suite exists.
 4. **Icon source.** The 512 px icons are a slight upscale of a 366 px logo (4.1).

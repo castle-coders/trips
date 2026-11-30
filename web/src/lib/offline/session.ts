@@ -5,6 +5,9 @@ import { ApiError, isAccessRedirect, isUnreachable, type MeResponse } from "../a
 import { getConnectionState } from "./connection";
 import {
   clearAutoSignInAt,
+  clearLoginAttemptMark,
+  isLoginAttemptMarked,
+  markLoginAttempt,
   clearSignoutPending,
   getAutoSignInAt,
   getOwnerMirror,
@@ -282,6 +285,24 @@ export function claimAutoSignIn(now: Date): boolean {
   return getAutoSignInAt() === iso;
 }
 
+/**
+ * Clears the 5 minute record and the window's login mark. Called when a start comes back `live`:
+ * a sign-in worked, so the next expiry gets its automatic attempt, in this window too.
+ */
 export function clearAutoSignIn(): void {
   clearAutoSignInAt();
+  clearLoginAttemptMark();
+}
+
+/**
+ * Marks this window as sent to the login. Call immediately before navigating there, for the
+ * automatic attempt and for a tap on "Sign in": either may be backed out of.
+ */
+export function markLoginAttemptNow(): void {
+  markLoginAttempt();
+}
+
+/** True while this window has been sent to the login and has not signed in since (F1). */
+export function backedOutOfLogin(): boolean {
+  return isLoginAttemptMarked();
 }

@@ -173,6 +173,7 @@ The app is in one of three states. The state is app-wide, not per page.
 
 - In `live`, nothing changes from today except that the installed app's trip page writes what it loaded through to the store.
 - A browser tab has the same three states but no store to read. Outside `live` its pages say a connection is needed (5.5).
+  - *Amended 2026-11-30 (device checklist)*. A tab page that already shows live data when the connection drops keeps it, read-only: nothing is written to storage, and the data is replaced only by the next live answer. A page opened while the state is not `live` says a connection is needed. The device checklist found the code and TDD 10.2 and 11.7 already working this way.
 - While not `live`, pages read from the store at once, with no further waiting. The app probes `GET /auth/me` when the browser reports a connection, when the app returns to the foreground, and every 30 seconds while it is visible. A successful probe returns the app to `live`, reloads the current page's data and starts a full sync.
 - A `403` or `404` for a trip is an answer, not a connection failure. The page shows it and the saved bundle is deleted.
 - A write that fails on the network leaves the form open with its contents and an error. Nothing is queued.
@@ -180,6 +181,8 @@ The app is in one of three states. The state is app-wide, not per page.
 ### 5.5 What each screen shows without live data
 
 This table is for the installed app. A browser tab has no saved copies: outside `live`, every page shows a line saying a connection is needed, and the Dashboard adds that the installed app keeps trips for offline use.
+
+*Amended 2026-11-30 (device checklist)*. That holds for a page opened while the state is not `live`: the Dashboard says "A connection is needed to load your trips." and a trip page says "A connection is needed to open this trip." A page that already shows live data when the connection drops keeps it, read-only, with no write controls, until the next live answer (TDD 10.2, 11.7).
 
 | Screen | Behavior in `offline` and `signin_needed` |
 |---|---|
@@ -240,9 +243,11 @@ At start:
 | `200`, same user as the store's owner, or the store is empty | `live`. The installed app saves the identity and runs a full sync. A browser tab saves nothing. |
 | `200`, a different user | The store is wiped before anything renders, in a browser tab too. Then as above. |
 | Network failure or timeout, in the installed app with a saved identity | `offline`. The app runs as the saved user. |
-| Network failure or timeout, in a browser tab, or in an installed app that has never started with a connection | `offline`. An offline screen with Retry (*as built, 2026-11-29:* without the banner, which is shown only with a user on screen). No trips are shown. |
+| Network failure or timeout, in a browser tab, or in an installed app that has never started with a connection | `offline` (except after an explicit sign-out, below). An offline screen with Retry (*as built, 2026-11-29:* without the banner, which is shown only with a user on screen). No trips are shown. |
 | Access redirect | One automatic sign-in attempt (see Session expiry). If that is not allowed or the user backs out: `signin_needed`. The installed app shows saved trips if there are any. Otherwise, and in a browser tab, a sign-in screen. |
 | `401` or `404` from the API | The Access session is valid but the app no longer knows this user. The store is wiped and the app says the account has no access. |
+
+*Amended 2026-11-30 (device checklist)*. **After an explicit sign-out, an unreachable start shows "Signed out", not the offline screen.** When a sign-out is recorded on the device (pending, or the automatic sign-in record holds `signed_out`) and nothing is saved, a start with no connection, in a tab too, shows "Signed out" ("You have signed out of Trips.") with Sign in and Retry. It stays after Retry while there is no connection, and Sign in says "Could not sign in yet. Check your connection and try again." Without a recorded sign-out the offline screen shows as in the table. This was a Gate 3 decision (`specs/PWA_SWARM_LOG.md`) that the FDD had not recorded.
 
 **Session expiry.** The app's files load without a session, so the app always starts. It learns that the session has expired when the API answers with an Access redirect. Sign-in is then renewed as the app is opened and never while it is being read:
 
@@ -251,6 +256,8 @@ At start:
 | The app is opened, or comes back to the foreground after at least 15 minutes, with a connection and an expired session | The session check is answered with an Access redirect. The app goes to the sign-in address once. Access shows its login and returns to the same page. If the identity provider still knows the user, this is a brief redirect. |
 | The user backs out of the login, or an automatic attempt was made in the last 5 minutes | No further attempt. The banner says "Signed out" and offers "Sign in". Saved trips stay readable. |
 | The session expires while the app is in use | The app never goes to the login on its own. The banner offers "Sign in". |
+
+*Amended 2026-11-30 (device checklist)*. **Any back-out is honoured.** After an automatic attempt, a return from the Access login to the same window never signs in by itself again, however long the user stayed on the login (for example 6 minutes waiting for a one-time PIN), whether the login was an automatic attempt or a tap on "Sign in". A fresh launch, which is a new window, keeps the 5-minute rule. Android's system Back does not return to the app: Chrome skips the page that went to the login, so Back closes the installed app, and opening it again within 5 minutes shows the banner and the saved trips. The control at the top of the login returns to the app.
 
 *Amended 2026-11-30.* The invite page (`/invite/<token>`) never goes to the sign-in address on its own. That login admits only existing users, and an invitee may not be one yet. The invite page signs in through the "Invites & Linking" application, which admits anyone, and the app's own login works once the invite is accepted (TDD 10.4).
 
@@ -384,12 +391,14 @@ A marks a criterion that can be covered by an automated test, M one that is chec
 16. (A) A store whose last successful sync is more than 30 days old is wiped at start.
 17. (A) A browser tab never writes a trip or an identity to the store, never reads one from it and never syncs, whether or not the app is installed from that browser.
 18. (M) A cold start of a browser tab in airplane mode shows the offline screen with Retry. It shows no saved trips and no browser error page.
+    - *Amended 2026-11-30 (device checklist)*. After an explicit sign-out the same start shows "Signed out" with Sign in and Retry instead of "You're offline" (5.7).
 19. (M) On Chromium with the app installed, signing out in a browser tab empties the store, and so does signing in there as a different user.
 20. (M) In a browser tab that can install the app, the Dashboard shows the install card until it is dismissed. In the installed app it does not appear.
 21. (M) The installed app shows no question and no switch. Its first start with a connection saves the offline set with no action by the user.
 22. (M) Opening the installed app with a connection and an expired session leads to the Access login without a tap. After sign-in the app opens on the page it was on.
 23. (A) An automatic sign-in attempt is made only at start or on return to the foreground after 15 minutes, never from a probe or a page load, and at most once in 5 minutes.
 24. (M) Backing out of the Access login returns to the app with the "Signed out" banner and the saved trips. The app does not go back to the login by itself.
+    - *Amended 2026-11-30 (device checklist)*. This holds however long the user stayed on the login, not only for a back-out within 5 minutes. A fresh launch more than 5 minutes later makes one automatic attempt. Android's system Back closes the installed app and does not count as a return to it (5.7).
 
 ## 11. To Verify Before Build
 

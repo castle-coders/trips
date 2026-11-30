@@ -496,6 +496,52 @@ describe("labelFor (TDD 6.4)", () => {
     expect(labelFor("itinerary", { type: "Lodging", content: {} })).toBe("Lodging");
   });
 
+  // PWA_DEVICE_RESULTS F7: a Restaurant was labelled "Restaurant", read as "Restaurant Restaurant".
+  it("itinerary Rail: operator, train number and route", () => {
+    const content = {
+      trainOperator: "Amtrak", trainNumber: "2151", departureStation: "NYP", arrivalStation: "BOS",
+      travelers: [{ participantId: IDS.ownerP, name: "A", ticketNumber: "TKT-SECRET" }],
+      seatAssignments: [{ participantId: IDS.ownerP, seatNumber: "12A", carriageNumber: "5" }],
+    };
+    expect(labelFor("itinerary", { type: "Rail", content, confirmationNumber: "CONF-SECRET" })).toBe("Amtrak 2151 NYP to BOS");
+    expect(labelFor("itinerary", { type: "Rail", content: { trainOperator: "Eurostar", departureStation: "London" } })).toBe("Eurostar");
+    expect(labelFor("itinerary", { type: "Rail", content: {} })).toBe("Rail");
+  });
+
+  it("itinerary Car: rental company and vehicle type", () => {
+    const content = { rentalCompany: "Hertz", vehicleType: "Compact SUV", pickUpLocation: "SFO", dropOffLocation: "LAX" };
+    expect(labelFor("itinerary", { type: "Car", content, confirmationNumber: "CONF-SECRET" })).toBe("Hertz Compact SUV");
+    expect(labelFor("itinerary", { type: "Car", content: { rentalCompany: "Avis" } })).toBe("Avis");
+    expect(labelFor("itinerary", { type: "Car", content: {} })).toBe("Car");
+  });
+
+  it("itinerary Restaurant: restaurantName", () => {
+    const content = { restaurantName: "Cervejaria Ramiro", partySize: 4, reservationTime: "2030-01-10T20:00" };
+    expect(labelFor("itinerary", { type: "Restaurant", content, confirmationNumber: "CONF-SECRET" })).toBe("Cervejaria Ramiro");
+    expect(labelFor("itinerary", { type: "Restaurant", content: { partySize: 2 } })).toBe("Restaurant");
+  });
+
+  it("itinerary Transport: operator (else transport type) and route", () => {
+    const content = {
+      transportType: "Ferry", operator: "Blue Star", departureLocation: "Piraeus", arrivalLocation: "Naxos",
+      travelers: [{ participantId: IDS.ownerP, name: "A", ticketNumber: "TKT-SECRET" }],
+    };
+    expect(labelFor("itinerary", { type: "Transport", content })).toBe("Blue Star Piraeus to Naxos");
+    expect(labelFor("itinerary", { type: "Transport", content: { transportType: "Bus", departureLocation: "A", arrivalLocation: "B" } })).toBe("Bus A to B");
+    expect(labelFor("itinerary", { type: "Transport", content: { departureLocation: "A" } })).toBe("Transport");
+  });
+
+  it("itinerary Activity: name", () => {
+    expect(labelFor("itinerary", { type: "Activity", content: { name: "Museum", location: "Lisbon" } })).toBe("Museum");
+    expect(labelFor("itinerary", { type: "Activity", content: { location: "Lisbon" } })).toBe("Activity");
+  });
+
+  it("itinerary Parking: facilityName, never the space number or licence plate", () => {
+    const content = { facilityName: "Garage 5", spaceNumber: "B12", licensePlate: "7ABC123" };
+    expect(labelFor("itinerary", { type: "Parking", content })).toBe("Garage 5");
+    expect(labelFor("itinerary", { type: "Parking", content: { spaceNumber: "B12", licensePlate: "7ABC123" } })).toBe("Parking");
+  });
+
   it("itinerary other types: first of name, title, vendor; fallback type", () => {
     expect(labelFor("itinerary", { type: "Activity", content: { name: "Museum", title: "T", vendor: "V" } })).toBe("Museum");
     expect(labelFor("itinerary", { type: "Activity", content: { title: "Walking Tour", vendor: "V" } })).toBe("Walking Tour");
