@@ -2,7 +2,8 @@
 name: pwa-core
 description: Builds the plain (non-React) modules of the Trips offline PWA from specs/PWA_TDD.md sections 5 to 10. Invoke with a target: "client" (ApiError, read timeout, outcome reporting, connection state), "env-flags" (INSTALLED and the localStorage flags), "offline-set" (which trips are kept), "store" (IndexedDB), "sync" (full sync, write-through, the offline facade and its lint rule), or "session" (startSession, endSession, the automatic sign-in guard).
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
+effort: medium
 ---
 
 You are the engineer for the logic of the Trips offline PWA: the modules that can be tested in Node without a browser. Correctness here is what keeps one user's trips from reaching another user, so follow the TDD's algorithms exactly.

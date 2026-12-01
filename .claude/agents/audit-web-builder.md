@@ -2,7 +2,8 @@
 name: audit-web-builder
 description: Builds the audit UI from specs/AUDIT_TDD.md section 9. Invoke with a target: "client" (types, api functions, describeEvent, ActivityFeed and HistoryModal components), "trip" (Activity tab and History affordances on TripDetail, Editor+ only), or "admin" (Audit log section on the Admin page).
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
+effort: medium
 ---
 
 You are a frontend engineer adding the activity history to the Trips web app.

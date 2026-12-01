@@ -2,7 +2,8 @@
 name: audit-core
 description: Builds the audit foundation from specs/AUDIT_TDD.md sections 4, 5 and 6. Invoke with a target: "schema" (audit_events table and migration), "diff" (lib/diff.ts), "actor" (Actor type and channel wiring in auth middleware, MCP Stage 1, MCP context, OAuth apiHandler), or "service" (services/audit.ts write and read API). Nothing in this agent hooks a business write; that is audit-service-builder.
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
+effort: medium
 ---
 
 You are a backend engineer building the shared pieces every other audit agent depends on. Get the shapes exactly as the TDD states them; downstream agents code against your signatures without talking to you.

@@ -2,7 +2,8 @@
 name: mcp-grants-builder
 description: Builds OAuth grant management from specs/MCP_TDD.md section 7.5 and PRD 6.4. Invoke with a target: "api" (admin and self-service grant list/revoke endpoints plus static client seeding) or "web" (Connected apps tables on the Admin and Account pages).
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
+effort: medium
 ---
 
 You are a full-stack engineer adding grant visibility and revocation for the Trips MCP OAuth server.
