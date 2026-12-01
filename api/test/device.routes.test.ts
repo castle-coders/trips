@@ -176,13 +176,34 @@ describe("POST /api/device/session/exchange", () => {
     expect((await d.me()).status).toBe(200);
   });
 
-  it("the exchange's own 401 carries no X-Trips-Device header (only a refused session cookie does)", async () => {
+  // Amended 2026-11-30 (TDD 10.4a G1): the exchange's own 401 is marked `no-token` only when the
+  // request had no device cookie at all (lost cookies). Never the gate's `session` marker.
+  it("the exchange's 401 with no Cookie header at all carries X-Trips-Device: no-token", async () => {
     const d = await enrolledDevice(alice.email);
-    for (const cookie of [`${DEVICE_COOKIE}=${freshToken()}`, null] as const) {
-      const res = await d.exchange({ cookie, keepJar: true });
-      expect(res.status).toBe(401);
-      expect(res.headers.has("X-Trips-Device")).toBe(false);
-    }
+    const res = await d.exchange({ cookie: null, keepJar: true });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("X-Trips-Device")).toBe("no-token");
+  });
+
+  it("the exchange's 401 with the session cookie but no device cookie carries X-Trips-Device: no-token", async () => {
+    const d = await enrolledDevice(alice.email);
+    const res = await d.exchange({ cookie: `${SESSION_COOKIE}=${d.session()}`, keepJar: true });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("X-Trips-Device")).toBe("no-token");
+  });
+
+  it("the exchange's 401 for an unknown device cookie carries no X-Trips-Device header", async () => {
+    const d = await enrolledDevice(alice.email);
+    const res = await d.exchange({ cookie: `${DEVICE_COOKIE}=${freshToken()}`, keepJar: true });
+    expect(res.status).toBe(401);
+    expect(res.headers.has("X-Trips-Device")).toBe(false);
+  });
+
+  it("the exchange's 401 for a duplicated device cookie name carries no X-Trips-Device header", async () => {
+    const d = await enrolledDevice(alice.email);
+    const res = await d.exchange({ extraCookie: `${DEVICE_COOKIE}=${freshToken()}`, keepJar: true });
+    expect(res.status).toBe(401);
+    expect(res.headers.has("X-Trips-Device")).toBe(false);
   });
 
   it("an unknown token: 401 with both cookies cleared", async () => {

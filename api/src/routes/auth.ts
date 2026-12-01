@@ -6,10 +6,11 @@ import { setSessionCookies } from "../lib/sessionCookies";
 import { sameOrigin } from "../middleware/sameOrigin";
 import { sessionRateLimit } from "../middleware/rateLimit";
 import { DeviceIdParamSchema, DeviceSchema } from "../schemas/device";
-import { deviceLabel, deviceSessionConfig, enrollDevice, listDevices, revokeDevice } from "../services/deviceSessions";
+import { SIGN_IN_AGAIN_MESSAGE, deviceLabel, deviceSessionConfig, enrollDevice, listDevices, revokeDevice } from "../services/deviceSessions";
 import { users, userEmails, accountLinkTokens, invites, trips } from "../db/schema";
 import { authMiddleware, jwtOnlyMiddleware, findUserByEmail, createUserWithEmail } from "../middleware/auth";
 import { acceptInvite } from "../services/invites";
+import { ServiceError } from "../services/errors";
 import { mergeAccountsD1 } from "../lib/merge";
 import { recordEvent } from "../services/audit";
 import { listUserEmails, setPrimaryEmail, unlinkEmail, updateProfile } from "../services/users";
@@ -802,7 +803,24 @@ app.post(
     const cfg = deviceSessionConfig(c.env);
     if (!cfg) return c.json({ error: "Not found" }, 404);
     const userAgent = c.req.header("User-Agent") ?? null;
-    const creds = await enrollDevice(getDb(c.env.DB), c.get("user"), userAgent, cfg, new Date());
+    // Fail closed: no `iat` from the verified Access token means no way to apply the H2 rule.
+    const loginRequired = () => {
+      c.header("X-Trips-Device", "login-required");
+      return c.json({ error: "Sign in again" }, 403);
+    };
+    const accessIssuedAt = c.get("accessIssuedAt");
+    if (!accessIssuedAt) return loginRequired();
+    let creds;
+    try {
+      creds = await enrollDevice(getDb(c.env.DB), c.get("user"), userAgent, cfg, new Date(), accessIssuedAt);
+    } catch (err) {
+      // A device ended from a list stays ended until a newer Access login (TDD 10.4b, H2). The
+      // wrong-channel 403 is a different message and goes on to onError without the marker.
+      if (err instanceof ServiceError && err.code === "forbidden" && err.message === SIGN_IN_AGAIN_MESSAGE) {
+        return loginRequired();
+      }
+      throw err;
+    }
     // The only place the tokens go: the two Set-Cookie lines. The body carries neither.
     setSessionCookies(c, creds, cfg);
     return c.json({ id: creds.deviceId, label: deviceLabel(userAgent), sessionExpiresAt: creds.sessionExpiresAt }, 201);

@@ -558,7 +558,7 @@ These sit under `/auth/me/*` and `/admin/*`, which already have `authMiddleware`
 - Exchanges are not events. `last_seen_at` is the record of use.
 - *Amended 2026-11-30 (F8).* Endings that write no `device_session.revoke` record: devices deleted by the cascade when a user is removed or merged (the `user.delete` or `user.merge` record stands for them); a device that idles out and is never presented again (it is recorded as `idle` only when an exchange or a session observes it, and otherwise disappears with the purge); and the operator's sign-everyone-out statement in 13, which writes none. FDD 10 criterion 18 is read with these exceptions.
 - Trip changes made through a device carry `channel = "device_session"` and `clientId = <device id>` with no further work, because the `Actor` carries them.
-- *Amended 2026-11-30 (device swarm, Phase 0, gap 13).* As built, labels and nouns are per entity type: `labelFor` in `services/audit.ts` is a `switch` on the type, and gains `case "device_session": label = str(s.label)`. In `auditText.ts` the noun comes from the `NOUNS` record through `entityNoun`, which gains `device_session: "device"`. The event text then reads, for example, "Viki signed out device iPhone, Safari" by the existing verb rules; `describeEvent` needs no new branch unless `web/test/auditText.test.ts` shows the sentence reads wrong.
+- *Amended 2026-11-30 (device swarm, Phase 0, gap 13).* As built, labels and nouns are per entity type: `labelFor` in `services/audit.ts` is a `switch` on the type, and gains `case "device_session": label = str(s.label)`. In `auditText.ts` the noun comes from the `NOUNS` record through `entityNoun`, which gains `device_session: "device"`. The event text then reads, for example, "Viki signed out device iPhone, Safari" by the existing verb rules; *Superseded:* the sentence read wrong, so `describeEvent` has a device branch (`deviceHeadline` in `web/src/lib/auditText.ts`; the wording is in 12.1, "Audit wording").
 - Web: `AuditLiveChannel` in `types.ts` and `CHANNEL_LABELS` in `auditText.ts` gain `device_session` ("Installed app"). It is not added to `CLIENT_CHANNELS`, so no "via" suffix appears: the person acted themselves. `auditText.ts` gets the noun "device" for the entity type. The Admin audit filter lists the new channel.
 
 ## 10. Web
@@ -567,18 +567,20 @@ These sit under `/auth/me/*` and `/admin/*`, which already have `authMiddleware`
 
 ### 10.1 Flags
 
-`flags.ts` gains four `localStorage` keys (amended 2026-11-30: `device_end_pending` and `device_exchanged_at` added), with accessors in the style of the existing ones (storage read at call time, a blocked storage reads as the default and ignores writes):
+`flags.ts` gains five `localStorage` keys (amended 2026-11-30: `device_end_pending` and `device_exchanged_at` added; `device_user` added by 10.4a G2), with accessors in the style of the existing ones (storage read at call time, a blocked storage reads as the default and ignores writes):
 
 | Key | Value | Set | Removed |
 |---|---|---|---|
 | `device_enrolled` | ISO time of the enrollment | After an enrollment **and** the first device request after it succeeded (10.3, gap 11) | By `endDevice()`; by a refused exchange or a refused repeat; by a switched-off answer or an opaque redirect on the device entrance (10.2); by an unmarked `404` in `resolveIdentity` (10.3) |
-| `device_enroll_after` | ISO time | now + 24 hours when the confirmation of an enrollment gets any answer but `200`, or an exchange is refused less than 7 days after the enrollment recorded in `device_enrolled` (cookies that survive the confirmation but not a restart, FDD 12.3); now + 1 hour when an enrollment is answered "switched off" (10.3, design reviews H3, F13, M7) | When an enrollment succeeds. Blocks only while `0 < value − now ≤ 24 hours` (L7). |
+| `device_enroll_after` | ISO time | now + 24 hours when the confirmation of an enrollment gets any answer but `200`, or an exchange is refused with `X-Trips-Device: no-token`, the request having carried no device cookie at all (cookies that survive the confirmation but not a restart, FDD 12.3; ~~"refused less than 7 days after enrolling"~~ was replaced by 10.4a G1); now + 1 hour when an enrollment is answered "switched off" (10.3, design reviews H3, F13, M7) | When an enrollment succeeds. Blocks only while `0 < value − now ≤ 24 hours` (L7). |
 | `device_end_pending` | `"1"` | When `endDevice()` got an answer that ended nothing, or no answer (10.3, N1) | When an `endDevice()` ends the device (`ended: true`) |
 | `device_exchanged_at` | A counter, as a decimal string | Incremented when an exchange is `renewed` (10.3). *Amended 2026-11-30 (security re-review N6):* a counter, not a time, so a clock change cannot make windows skip their exchange. | Never needed: a stale value only means an exchange is made. |
 
 *Amended 2026-11-30:* `device_enrolled` holds the enrollment time, not `"1"`. Any non-empty value counts as enrolled; an unparseable time only means the 24-hour rule above does not apply.
 
-`device_enrolled` is the app's only knowledge of its device, since the cookies are invisible to it. All four keys are per origin, so on Android and desktop Chrome a tab and the installed app share them, as they share the cookies.
+`device_enrolled` is the app's only knowledge of its device, since the cookies are invisible to it. *Amended 2026-11-30 (G2):* a fifth key, `device_user`, holds the user id the enrollment confirmed. It is set and removed together with `device_enrolled`, and `resolveIdentity` compares it with the device entrance's answer (10.4a G2).
+
+All five keys are per origin, so on Android and desktop Chrome a tab and the installed app share them, as they share the cookies.
 
 ### 10.2 `request()`
 
@@ -612,7 +614,7 @@ interface RequestOptions {
 | ... `{ failed: status }` (`403`, `429`, `5xx`, anything else) | The flag stays: the device was not refused. | As `specs/PWA_TDD.md` 5 for that status and this request: a `5xx` reports `unreachable` for a read that is not `quiet` and nothing for a write; any other status `answer` | `ApiError("http", <message>, status)` |
 | ... rejects (no answer, stall limit, lock timeout) | | As the "Rejects" row of `specs/PWA_TDD.md` 5 | `ApiError("network")` or `ApiError("timeout")`, "No connection" |
 | Gate `401` with `noExchange` (a repeat), `exchangeGeneration()` moved since the repeat was sent | One more repeat, at most two repeats per request in all | By the repeat | By the repeat |
-| Gate `401` with `noExchange`, otherwise | Remove the flag, with the 7-day rule of a `refused` exchange (10.3, N5) | `signin`, unless `fallback` | `ApiError("access_redirect", "Unauthorized")` |
+| Gate `401` with `noExchange`, otherwise | Remove the flag, with the back-off of a `refused` exchange only for a lost cookie (10.3; the 7-day rule was replaced by 10.4a G1) | `signin`, unless `fallback` | `ApiError("access_redirect", "Unauthorized")` |
 | A `401` without the gate's header | As `specs/PWA_TDD.md` 5 (`http` 401, `answer`). No exchange and no repeat: a route's own `401` must never make a write repeat. | | |
 | `404` with `X-Trips-Device: off` (the wrapper, switch off) | Remove the flag. Repeat once with `mount: "access"`. | By the repeat | By the repeat |
 | An opaque redirect (Access answered on the device path: the Bypass application is missing) | As `off`: remove the flag, repeat once with `mount: "access"`. | By the repeat | By the repeat |
@@ -622,6 +624,15 @@ interface RequestOptions {
 - Requests that were sent with the old session and get their `401` after an exchange in this page has settled repeat without a second exchange (the generation row). Across windows `exchange()` itself skips the request when another window renewed after the request was sent (`sentCounter`) (10.3). So any number of refused requests, in one window or several, makes one exchange (H2).
 - Only the marked `404` and an opaque redirect mean "switched off". A trip that does not exist still answers an unmarked `404` from the route (gap 5).
 - *(Correctness re-review N4.)* **Order at the send:** the `exchangeSettled()` wait comes first; the ticket (`beginRequest()`), the stall timer, `gen` and `sentCounter` are taken after it, so a read cannot time out while it waits behind an exchange. **The exchange's own outcome** (the `failed` and "rejects" rows) is reported with a fresh `beginRequest()` ticket taken when the exchange starts, not the original request's. **Every repeat** (the generation, `renewed`, `off` and opaque-redirect rows alike) is a new `request()` with `noExchange` and the caller's `quiet`, `fallback`, `stepUp` and `signal`, plus an internal `repeats` count (not part of the public options); a repeat whose count is already 2 takes the "otherwise" row instead of repeating.
+
+*As built (Phase 2 line 1), 2026-11-30:*
+- A tab forces `mount: "access"` whatever the caller passes, so a tab never sends a data request to the device entrance.
+- An `off` or opaque-redirect repeat on the Access entrance still runs when `repeats` is already 2. It cannot recurse, so it is the one bounded case beyond two.
+- A `failed` exchange throws `ApiError("http", "Request failed: N", N)`: the exchange's body is not read.
+- `isConnectionChange` is false for a step-up refusal, which reported nothing. Pages must test `isStepUpNeeded` before `isConnectionChange` (`TripDetail.tsx`, `Account.tsx`).
+- `deviceSession.ts` also exports `forgetRefusedDevice()` (removes the flag; with `lostCookies` it also sets the 24-hour back-off, 10.4a G1), `deviceMarker(res)` and `isTimeoutError(e)`.
+- Lock waits use an `AbortController` with a timer (fake-timer friendly), aborting with a `TimeoutError`.
+- `enroll` also returns early while the ending mark is set.
 
 **Step-up calls** *(added 2026-11-30, user decision on design security review F1 and F2)*. The routes listed in 7.2 that require the Access entrance are called with `mount: "access"` and `stepUp: true` (a new `RequestOptions` field). For them, an Access redirect reports **no** outcome (the device session is fine; only this action needs a fresh sign-in) and throws `ApiError("access_redirect", "Sign in again to do this")`. `api.ts` exports `isStepUpNeeded(err)`. The page that made the call shows that message with a "Sign in" button, so the person returns to the page they were on and repeats the action.
 
@@ -672,7 +683,7 @@ export const LOCK_WAIT_MS = 10_000;
 |---|---|---|
 | `200` | `renewed` | Raise the generation, write `device_exchanged_at` |
 | `409` (another request rotated first) | `renewed` | As `200` |
-| `401` | `refused` | Remove `device_enrolled`. If it held a time less than 7 days old, set `device_enroll_after` to now + 24 hours (H3, F13). |
+| `401` | `refused` | Remove `device_enrolled` (and `device_user`). Only if the answer carries `X-Trips-Device: no-token`, set `device_enroll_after` to now + 24 hours. ~~"If it held a time less than 7 days old"~~: replaced by 10.4a G1. |
 | `404` with `X-Trips-Device: off`, or an opaque redirect | `off` | Remove `device_enrolled` |
 | Any other answer (`403`, `429`, `5xx`, an unmarked `404`) | `{ failed: status }` | The flag stays |
 | No answer, the stall limit, or the lock timeout | Rejects | A lost connection must not look like a refused device |
@@ -752,7 +763,7 @@ The rows below are what changes with `device` present. Everything not named keep
 | # | Case | Action | Returns |
 |---|---|---|---|
 | 0.5 | *(Added 2026-11-30, N1.)* Before step 1, whenever `device_end_pending` is set and `offline_signout_pending` is not (step 1 sends the same call then): `await deviceIdle()`, then `endDevice()`. Its result and a rejection are ignored here (the key records them). | | Continues |
-| 1.1 | `await deviceIdle()`, then `endDevice()` rejects (nothing answered) | Keep the flag | `signed_out` |
+| 1.1 | `await deviceIdle()`, then `endDevice()` rejects (nothing answered) | ~~Keep the flag~~ *Amended 2026-12-01 (10.4b H6):* go on to `getAccessMe()`, with `device_end_pending` left set; rows 1.2 to 1.5 apply to its result | ~~`signed_out`~~ as 1.2 to 1.5 |
 | 1.2 | `endDevice()` answered, `ended` true or false (a false one leaves `device_end_pending` set); `getAccessMe()` unreachable | Keep the flag | `signed_out` |
 | 1.3 | ... `getAccessMe()` Access redirect | Clear the flag (as built) | `signed_out` |
 | 1.4 | ... any other result, a trip to the logout less than `SIGNOUT_RETRY_MS` ago | Keep the flag | `signed_out` |
@@ -771,6 +782,12 @@ Step 1 never calls `getMe` (which could answer from the device entrance and say 
 | 4.2 | Tab: no mirror and the store is listed | The existing wipe, then `endDevice()`, its result ignored. *Amended 2026-11-30 (F10):* the owner is unknown, and a shared browser's next user must not inherit the first user's device. If the device was this user's, the installed app enrolls again at its next start with an Access session. |
 | 4.3 | Installed | As built. No `endDevice()`: an answer from the device entrance is the device's own user, and an answer from the Access entrance means there is no flag. |
 
+*As built (Phase 2 line 3), 2026-11-30:*
+- Row 4.2 checks "the store is listed" with a private `storeListed()` in `session.ts`, the same as the facade's. It runs before the wipe, only when `device` is present and the tab has no mirror, because `wipe()` does not report whether it wiped.
+- A tab's `endDevice()` in step 4 is skipped on a stale start: the sign-out's own call covers it.
+- Step 5 also runs when step 4 was skipped for an unreadable store.
+- Every device call is wrapped defensively. A rejecting `enroll` counts as done, and `stale()` is still checked after it.
+
 **Step 5, enrollment (new).** Only when installed and the start is about to return `live`, after the last `stale()` check of step 4: `await enroll(stale, me.id)`. Then, if `stale()`, wipe and return `signed_out`; otherwise `live`. A tab has no step 5.
 
 **`endSession`.**
@@ -781,7 +798,7 @@ Step 1 never calls `getMe` (which could answer from the device entrance and say 
 | E2 | Wipe | As built |
 | E3 | Connection state `offline` | Return `signed_out` (as built). No request. |
 | E4 | `await deviceIdle()` | A running enrollment or exchange finishes first, so its reply cannot set cookies after the device was ended (gap 1). |
-| E5 | `endDevice()` rejects (nothing answered) | Return `signed_out`. The flag stays, step 1 ends the device at the next start with a connection. |
+| E5 | `endDevice()` rejects (nothing answered) | ~~Return `signed_out`.~~ *Amended 2026-12-01 (10.4b H6):* run the `getMe` connectivity check of the no-device path. Unreachable: return `signed_out`, the flag stays and step 1 ends the device at the next start with a connection. Any other result: return `logout_redirect`, with `device_end_pending` left set. |
 | E6 | `endDevice()` answered, `ended` true or false | Return `logout_redirect`. A false one leaves `device_end_pending` set, and step 0.5 retries it at every start until the device entrance ends it (N1). |
 
 The `getMe` connectivity check is not made when `device` is present. The sign-out call is the check, and because the device entrance is a Bypass, any answer, a `404` or an Access redirect included, proves a connection. Tab and installed app alike call `endDevice()`. On Android and desktop Chrome that is what makes a sign-out in a tab end the installed app's device (FDD 5.6).
@@ -794,9 +811,50 @@ The `getMe` connectivity check is not made when `device` is present. The sign-ou
 - *Added 2026-11-30 (L11, corrected after N1).* For a tab, `endDevice()` answered `5xx` now gives `logout_redirect` (E6) with `device_end_pending` set, where `specs/PWA_TDD.md` 10.1 gave `signed_out` for a `5xx` check. The Phase 3 amendment of the PWA TDD records it.
 - `OfflineProvider` needs no change: its probes go through `fetchMe` and its sync through the `api.ts` wrappers.
 
-**Tests named here.** No test that exists on `main` changes. The new rows are covered by new cases in `web/test/session.test.ts` (one per row of the three tables above, with `device` present), `web/test/deviceSession.test.ts` (each row of the `exchange` and `enroll` tables, `endDevice`, `deviceIdle`, the locks), `web/test/api.test.ts` (each row of the 10.2 table, the entrance and header selection, the path list) and `web/test/flags.test.ts` (the four keys). *Added 2026-11-30 (N1):* a row for step 0.5, and a test that a logout answering an unmarked `404` at every attempt still lets a later start reach the Access login (1.2 to 1.5 run, `device_end_pending` stays set).
+**Tests named here.** No test that exists on `main` changes. The new rows are covered by new cases in `web/test/session.test.ts` (one per row of the three tables above, with `device` present), `web/test/deviceSession.test.ts` (each row of the `exchange` and `enroll` tables, `endDevice`, `deviceIdle`, the locks), `web/test/api.test.ts` (each row of the 10.2 table, the entrance and header selection, the path list) and `web/test/flags.test.ts` (the five keys). *Added 2026-11-30 (N1):* a row for step 0.5, and a test that a logout answering an unmarked `404` at every attempt still lets a later start reach the Access login (1.2 to 1.5 run, `device_end_pending` stays set).
 
 *Known and accepted (correctness re-review N9):* row 4.2 also ends the device when a tab of the same user finds the store listed with no mirror (the installed app opened its database offline before an owner was set). The installed app then needs one login.
+
+### 10.4a Amendments from the Phase 2 reviews (2026-11-30)
+
+Both reviewers said go at Gate 2. These changes were made before the Gate 2 commit, from findings below the fix threshold and from the reviewer's judgement of the 7-day rule.
+
+| # | Change | Where | From |
+|---|---|---|---|
+| G1 | **The enrollment back-off applies only to lost cookies.** The exchange's `401` carries `X-Trips-Device: no-token` when the request had no device cookie at all (none, not a duplicate). The client sets `device_enroll_after` (24 h) on a refused exchange **only** for that answer, at any age, and no longer for "refused within 7 days of enrolling". A revoke, an idle or absolute expiry, an operator sign-out or an admin ending the device then gives "the Access login, once, then the app enrolls again" (FDD 5.4). `no-token` is not the gate's `session` marker and is never exchanged. The 24 h back-off after a non-200 confirmation and the 1 h back-off for "switched off" stay. | `routes/session.ts`, `deviceSession.ts` `forgetRefusedDevice`, 10.1 table | correctness 1 |
+| G2 | **The device's user is remembered and checked.** `enroll` stores the confirmed user id in a fifth key, `device_user`, set and removed together with `device_enrolled`. `resolveIdentity`: a `200` from the device entrance whose `id` differs from `device_user` (or with `device_user` missing while the flag is set) ends the device (`endDevice()`, result ignored) and falls through to the Access entrance. A planted or stale cookie of another user can no longer sign the app in as that user. | `flags.ts`, `deviceSession.ts`, `api.ts` | security L1 |
+| G3 | **`resolveIdentity` falls through only where the device cannot answer for this app.** An `access_redirect` (refused) falls through. Any other `http` answer (a `403`, an unmarked `404` or `401`, the status-less error of a failed exchange's 4xx under G7) removes the flag and falls through, so only an Access answer can reach `no_access` (M1). A `429`, a `5xx`, no answer or a timeout is thrown as it is (a `429` reaches the `error` row; it is transient). Before, a `429` or `403` fell through with the flag kept, so the identity came from Access while data kept going to the device. | `api.ts` | security L2 |
+| G4 | **Rows 4.1 and 4.2 also run when the tab's store is unreadable** (a wipe pending): the mirror check and the listed-store check decide `endDevice()` there too. Ending a device whose owner is unknown is safe. | `session.ts` | security L3 |
+| G5 | **`enroll` checks inside the lock**: `stale()`, the flag, `device_end_pending`, the ending mark and `isDeviceEnrollBlocked(now)`, before the orphan end and the `POST`. | `deviceSession.ts` | security L4, correctness 8 |
+| G6 | **No device repeat after the flag changed.** Before any repeat on the device entrance (after `renewed`, or when the generation moved), if the flag no longer holds the value it had at the send, or the ending mark is set, the request takes the refused row instead (no request). | `api.ts` | security L5, correctness 6 |
+| G7 | **A `failed` exchange answered with a 4xx other than `429` throws `ApiError("http", "Request failed: N", undefined)`**: no status, so `TripDetail` and `sync` do not read it as "the trip is gone" and delete a saved copy. `429` and `5xx` keep their status (`isUnreachable` needs the `5xx`). The reported outcome is unchanged. | `api.ts` | correctness 4 |
+| G8 | **`resolveIdentity` does not ask the Access entrance twice.** When the device request was answered `off` or by an opaque redirect, `request()` has already repeated it on the Access entrance; that answer, success or error, is final. | `api.ts` | correctness 7 |
+| G9 | **The wiring is testable.** `sessionDeps()` moves out of `auth.tsx` into `web/src/lib/offline/sessionDeps.ts` (a plain module, so the fast-refresh lint rule is not tripped), and a test pins `getMe: account.resolveIdentity` and the four device functions. | `auth.tsx`, new module | correctness 5, security L7 |
+
+Accepted, not changed:
+- `endForLink` across windows: another installed window can enroll the first user again between the link's device end and the link login. That needs two installed windows on desktop or Android and a link started in one of them. Security L6.
+- A step-up sign-in made with a different Access email than the device's user. Step-up calls then run as that other user while the app shows the device's user. The server authorizes each call by its own credential. Correctness note 10.
+- A `5xx` from the device entrance keeps enrolled installed apps `offline` until it is fixed or the switch is turned off. The README names the switch as the remedy. Correctness note 10.
+
+**Do not ship the Gate 2 commit alone.** The step-up wrappers are live, but no page handles `isStepUpNeeded` yet. Phase 3 line 1 adds the "Sign in" button with `stepUpSignIn()` at every call site of 10.2, and the missing `catch` at `TripDetail.tsx:910`. The branch ships only after Phase 4.
+
+### 10.4b Amendments from the Phase 3 reviews (2026-12-01)
+
+The full-diff reviews ran on Fable. Security said no-go on two medium findings, and correctness on one (the audit wording, fixed in TDD 9 and 12.1). The user decided the second security finding.
+
+| # | Change | Where | From |
+|---|---|---|---|
+| H1 | **The device entrance never returns an invite token.** `GET /trips/{tripId}/invites` answers on the device entrance with `token: ""` on every row. The Access entrance is unchanged. In the app, "Copy link" on a row whose token is empty fetches the list again with `STEP_UP`. It copies the link from that answer, or shows the step-up message with "Sign in". A pending invite is a bearer credential: a stolen device could read one, redeem it under another email, and then raise that participant's role (the accepted FDD 7 row), all with no Access sign-in. This follows from the user's F2 decision. | `api/src/routes/invites.ts`, `web/src/pages/TripDetail.tsx` | security M1 |
+| H2 | **A device ended from a list stays ended until a newer Access login** (user decision). `authMiddleware` keeps the verified Access token's `iat`, in a new context variable `accessIssuedAt` (ISO), on the Access branch. Enrollment passes it to `enrollDevice`. The service refuses with `ServiceError("forbidden")` when one of the user's rows has `revoked_reason` `user` or `admin` and `revoked_at >= accessIssuedAt`. The route answers `403 { error: "Sign in again" }` with `X-Trips-Device: login-required`. Under `DEV_MODE` (the dev header) there is no token, so `accessIssuedAt` is the request time and the rule never refuses. Tests use the JWKS-stub JWT to exercise it. The operator's sign-everyone-out statement (reason `admin`) then makes every device need a new Access login, as section 13 says. The client treats the `403` as before: no flag and no back-off, so the next start after a real login enrolls. | `middleware/auth.ts`, `db/index.ts` (Variables), `routes/auth.ts`, `services/deviceSessions.ts` | security M2 |
+| H3 | **Sign-out reads at most 200 values per cookie name.** | `routes/session.ts` or the service | security L3 |
+| H4 | **The step-up "Sign in" button does nothing without a connection.** It is disabled while `useConnection()` is `offline`, and `stepUpSignIn` returns early on `navigator.onLine === false`. `/api/auth/login` is not handled by the service worker. | `FormError.tsx`, `auth.tsx` | correctness 2 |
+| H5 | **A device-list revoke answered `404` removes the row** as success does. The device is already gone. | `DevicesSection.tsx` | correctness 3 |
+| H6 | **A sign-out whose device call got no answer still asks the Access entrance.** In step 1, a rejection of `endDevice()` goes on to `getAccessMe()`. In `endSession` (E5) it goes on to the existing `getMe()` connectivity check. Only if that is also unreachable is the result `signed_out` with the pending flag. Otherwise rows 1.2 to 1.5 or E6 apply, with `device_end_pending` left set. A path that drops only `/api/device/*` (a content blocker) can then no longer keep a browser signed out for good. | `offline/session.ts` | correctness 5 |
+| H7 | **Blocked storage does not enroll at every start.** If `device_enrolled` does not read back after it was set, `enroll` ends the new device and sets a page-level mark that stops further enrollment in this page. | `deviceSession.ts` | correctness 6 |
+
+H2 limits what a device holder can recover without a login. It does not end an Access session. The Worker cannot do that, and when the browser's application token runs out, Access may silently re-issue one from its account-wide session. For a lost phone, the README tells the user to end the device **and** revoke the Access session in Zero Trust.
+
+Not changed: the Activity feed's expanded detail shows the device label after the channel (security note). Every channel's `clientName` already appears there, and a label is not a credential.
 
 ### 10.5 Device lists
 
@@ -857,30 +915,41 @@ Web tests (`web/test/`, Node, as in `specs/PWA_TDD.md` 13):
 - **Web, locks (L13).** Node 25 and later has `navigator.locks`. Every lock case is run twice, with `navigator.locks` stubbed in and stubbed out, so neither depends on the Node version. A lock that never comes back times out after `LOCK_WAIT_MS` (fake timers).
 - **Web, design review cases.** One per row of the consolidated 10.2 and 10.3 tables, and in particular: four gate `401`s that arrive after the first exchange settled make one exchange (H2); a renewal in another window (a later `device_exchanged_at`) makes no exchange request; a repeat refused after a newer exchange repeats once more, never a third time; an exchange answered `5xx` reports `unreachable` for a read and nothing for a write, `429` and `403` report `answer`, none reports `signin` or removes the flag (H1); an opaque redirect on the device entrance falls back to the Access entrance; an unmarked device-entrance `404` in `resolveIdentity` falls through to the Access entrance and never reaches `no_access` (M1); `exchange` returns `refused` without a request while `endDevice` runs (M2); `enroll` begins by ending any orphan device (L6); `device_enroll_after` far in the future does not block (L7); a step-up call's Access redirect reports no outcome and `isStepUpNeeded` is true.
 - **Web, `auditText.test.ts` (extended).** `channelLabel("device_session")` is "Installed app"; no "via" suffix; the noun "device"; the sentences for create and revoke.
-- **Web:** `endDevice` resolves `{ ended: false }` on `429`, `5xx`, `403` and an unmarked `404`; `exchange`, `enroll` and `endDevice` take the same lock; `enroll` ends the device after a `201` when `stale()` or when the confirmation's `id` is not `userId`; an exchange refused within 24 hours of enrolling sets `device_enroll_after`; a `401` without `X-Trips-Device: session` is not exchanged; row 4.2 calls `endDevice`.
+- **Web:** `endDevice` resolves `{ ended: false }` on `429`, `5xx`, `403` and an unmarked `404`; `exchange`, `enroll` and `endDevice` take the same lock; `enroll` ends the device after a `201` when `stale()` or when the confirmation's `id` is not `userId`; an exchange refused with `X-Trips-Device: no-token` sets `device_enroll_after`, and any other refusal does not (10.4a G1; this replaces the earlier 7-day rule); a `401` without `X-Trips-Device: session` is not exchanged; row 4.2 calls `endDevice`.
 
 ### 12.1 Acceptance mapping
 
 One row per criterion in FDD 10.
+
+*Merged 2026-12-01.* The single table below holds the files that cover each criterion as built (Phase 3 line 2). The manual ones go to `specs/DEVICE_SESSION_CHECKLIST.md`.
+
+**Audit wording (TDD 9).** `describeEvent` has a device branch.
+- An enrollment reads "<actor> signed in the installed app on <label>".
+- *Corrected 2026-12-01 (Phase 3 correctness review 1).* A revoke has one sentence per `metadata.reason`. For every reason but `admin`, the actor is the device's own user; for `admin` it is the admin, who never reads as the owner:
+  - `signed_out`: "<actor> signed out the installed app on <label>"
+  - `user`: "<actor> signed out device <label> from the device list"
+  - `admin`: "<admin> signed out device <label> as an admin" (the owner is in the snapshot's `userId`)
+  - `idle`, `max_age`, `reuse_detected`, `limit`: "<actor>'s device <label> was signed out: <unused for too long | reached its maximum age | its sign-in was used twice, which can mean it was copied | too many signed-in devices>"
 
 | AC | Covered by | Status |
 |---|---|---|
 | 1 | Signed-out browser on production after the hosting change. Then a deep link. | Manual |
 | 2 | `auth.login.test.ts` | Automated |
 | 3 | Install, sign in, open Account. Sign in from a tab on another browser and check it adds no row. | Manual |
-| 4 | `device.routes.test.ts`, `device.security.test.ts` | Automated |
-| 5 | `device.routes.test.ts`; client side `api.test.ts` | Automated |
+| 4 | `services.deviceSessions.test.ts`, `device.security.test.ts`: service token, unknown user, device session | Automated |
+| 5 | `device.routes.test.ts`, `web/test/api.test.ts` | Automated |
 | 6 | Installed app, reopen the next day. Or set `DEVICE_SESSION_TTL_HOURS` low on a test deploy. | Manual |
-| 7, 8, 9 | `services.deviceSessions.test.ts` | Automated |
-| 10 | `services.deviceSessions.test.ts` | Automated |
-| 11, 12, 13 | `device.routes.test.ts`, `services.deviceSessions.test.ts` | Automated |
+| 7, 8 | `services.deviceSessions.test.ts`, `device.routes.test.ts` | Automated |
+| 9, 10 | `services.deviceSessions.test.ts`, `device.security.test.ts` | Automated |
+| 11, 12 | `device.routes.test.ts`, `services.deviceSessions.test.ts` | Automated |
+| 13 | `services.deviceSessions.test.ts`, `device.audit.test.ts` | Automated |
 | 14, 15 | `device.mount.test.ts` | Automated |
 | 16, 17 | `device.routes.test.ts`, `device.security.test.ts` | Automated |
-| 18 | Extended audit tests | Automated |
+| 18 | `device.audit.test.ts`, `web/test/auditText.test.ts` | Automated |
 | 19 | Desktop Chrome with the app installed: sign out in a tab, open the app, check for the login and for an empty device list afterwards. | Manual |
 | 20 | Deploy with `DEVICE_SESSIONS` empty, use the installed app. | Manual |
 | 21 | Deploy, open the installed app a day later, compare the footer hash. | Manual |
-| 22 | `device.mount.test.ts` (every step-up route), `api.test.ts` (`stepUp` wrappers); in the installed app, "Link another email" and inviting someone lead through the login and back. | Automated and manual |
+| 22 | `device.mount.test.ts` (every step-up route), `web/test/api.test.ts` (`stepUp` wrappers), `web/test/stepUp.test.ts`; in the installed app, "Link another email" and inviting someone lead through the login and back. | Automated and manual |
 
 ## 13. Rollout
 
@@ -896,7 +965,7 @@ One row per criterion in FDD 10.
 - The Bypass application is created after the phase 3 deploy, so the path never points at code that does not guard it.
 - **Switching off.** Set `DEVICE_SESSIONS` to empty and deploy. The device entrance answers `404`, every installed app falls back to the Access entrance (10.2), and the rows stay for when it is switched on again.
   *Amended 2026-11-30 (design security review F6).* A sign-out while the switch is off cannot end the row, so the cookies of a signed-out user would work again once the switch is back on. Two measures: the wrapper's switched-off `404` for `/api/device/session/*` also sends the two clearing `Set-Cookie` lines (no database call, built with the same attributes as 8.1); and **switching back on** is preceded by the sign-everyone-out statement below, so no row from before the switch-off survives. The README's switch steps say so. *(Security re-review N5.)* The same rule holds for the "Trips - Device sessions" Bypass application: while it is missing, a sign-out gets Access's redirect and ends nothing, so re-creating it is preceded by the same statement. No zone redirect rule may match `/api/device/*`.
-- **Signing everyone out.** `UPDATE device_sessions SET revoked_at = <now>, revoked_reason = 'admin' WHERE revoked_at IS NULL` with `wrangler d1 execute`. Each device then needs one Access sign-in.
+- **Signing everyone out.** `UPDATE device_sessions SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), revoked_reason = 'admin' WHERE revoked_at IS NULL` with `wrangler d1 execute`. Each device then needs one Access sign-in made after it (10.4b H2). *Amended 2026-12-01 (Phase 3 security re-review):* the time must be ISO with `T` and `Z`, because H2 compares it as text with the token's `iat`; `datetime('now')` (a space, no `Z`) would sort below any same-day `iat` and let older sign-ins enroll.
 - *Added 2026-11-30 (gap 14).* **Revoking an Access session no longer signs out an installed app** that has a device: the app does not use the Access session. The README says how a device is ended (the device lists, or the statement above), and the steps of `specs/PWA_DEVICE_CHECKLIST.md` that revoke an Access session to sign the installed app out are amended in Phase 3.
 - **Behavior changes to announce** (README rollout notes): the app's files are public; sign-in is a redirect through `/api/auth/login`; the installed app stays signed in while it is used; a new channel appears in the audit history.
 

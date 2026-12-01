@@ -34,6 +34,10 @@ app.post("/exchange", sessionRateLimit, async (c) => {
   const presented = values.length === 1 ? values[0] : "";
   if (!presented) {
     clearSessionCookies(c);
+    // No device cookie at all is the signature of cookies the browser did not keep (TDD 10.1,
+    // Phase 2 correctness review 1): the app backs off enrolling only on this answer. Not the gate's
+    // `session` marker, so it is never exchanged again.
+    if (values.length === 0) c.header("X-Trips-Device", "no-token");
     return c.json({ error: "Unauthorized" }, 401);
   }
 

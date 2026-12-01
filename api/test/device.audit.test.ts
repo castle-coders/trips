@@ -247,3 +247,19 @@ describe("admin audit read", () => {
     expect(body.events.some((x) => x.action === "create" && x.entityType === "device_session")).toBe(false);
   });
 });
+
+describe("revoke records carry the exact before snapshot (correctness review finding 4)", () => {
+  for (const [label, path, who, reason] of [
+    ["user", (id: string) => `/api/auth/me/devices/${id}`, () => alice.email, "user"],
+    ["admin", (id: string) => `/api/admin/devices/${id}`, () => admin.email, "admin"],
+  ] as const) {
+    it(`reason ${label}: before is exactly { id, userId, label, lastSeenAt }`, async () => {
+      const d = await enrolledDevice(alice.email);
+      const row = await deviceRow(d.id);
+      expect((await send(path(d.id), { method: "DELETE", as: who() })).status).toBe(204);
+      const [rec] = await revokes(d.id);
+      expect(rec.metadata).toEqual({ reason });
+      expect(rec.before).toEqual({ id: d.id, userId: alice.id, label: row.label, lastSeenAt: row.lastSeenAt });
+    });
+  }
+});

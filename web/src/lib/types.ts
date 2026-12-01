@@ -66,6 +66,23 @@ export interface AdminOAuthGrant extends OAuthGrant {
   userEmail: string;
 }
 
+/** A signed-in device of the installed app (specs/DEVICE_SESSION_TDD.md 8.4, 10.5). Mirrors `DeviceView`. */
+export interface Device {
+  id: string;
+  label: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  /** True for the device whose session made the request. */
+  current: boolean;
+}
+
+export interface AdminDevice extends Device {
+  userId: string;
+  userName: string;
+  userEmail: string;
+}
+
 export type OAuthTokenEndpointAuthMethod = "client_secret_basic" | "client_secret_post";
 
 export interface OAuthClient {
@@ -101,7 +118,8 @@ export type AuditEntityType =
   | "user_email"
   | "service_identity"
   | "oauth_grant"
-  | "oauth_client";
+  | "oauth_client"
+  | "device_session";
 
 export type AuditAction =
   | "create"
@@ -115,7 +133,7 @@ export type AuditAction =
   | "revoke";
 
 /** Live channels the auth paths produce. `backfill` is reserved for imported history. */
-export type AuditLiveChannel = "web" | "service_token" | "mcp_stage1" | "mcp_oauth" | "dev";
+export type AuditLiveChannel = "web" | "service_token" | "mcp_stage1" | "mcp_oauth" | "dev" | "device_session";
 export type AuditChannel = AuditLiveChannel | "backfill";
 
 /**

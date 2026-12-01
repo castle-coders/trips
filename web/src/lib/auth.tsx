@@ -1,11 +1,13 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import type { ReactNode } from "react";
 import { DEV_EMAIL_KEY, LINK_TOKEN_KEY, LINK_TOKEN_EXPIRES_KEY, account, type LinkPreview } from "./api";
+import { deviceIdle, endDevice } from "./deviceSession";
 import { offline } from "./offline";
 import { allowsAutoSignIn, decideAuth, isStartReason, type AuthStatus, type FetchReason } from "./offline/authDecision";
 import { getConnectionState } from "./offline/connection";
 import { INSTALLED } from "./offline/env";
-import { backedOutOfLogin, claimAutoSignIn, clearAutoSignIn, endSession, markLoginAttemptNow, startSession, type SessionDeps, type SessionStart } from "./offline/session";
+import { backedOutOfLogin, claimAutoSignIn, clearAutoSignIn, endSession, markLoginAttemptNow, startSession, type SessionStart } from "./offline/session";
+import { sessionDeps } from "./offline/sessionDeps";
 import { signIn as goToSignIn } from "./signIn";
 
 const CF_LOGOUT_URL = "/cdn-cgi/access/logout";
@@ -20,8 +22,17 @@ function logoutUrl(): string {
   return `${CF_LOGOUT_URL}?returnTo=${encodeURIComponent(`${window.location.origin}/`)}`;
 }
 
-function sessionDeps(): SessionDeps {
-  return { installed: INSTALLED, getMe: () => account.getMe(), now: () => new Date() };
+/**
+ * Development only, for the sign-out and a failed dev login: lets a running enrollment or exchange
+ * finish, then ends the device and ignores the answer and a rejection (TDD 10.4, L12).
+ */
+async function endDeviceIgnoringResult(): Promise<void> {
+  try {
+    await deviceIdle();
+    await endDevice();
+  } catch {
+    // Nothing answered: device_end_pending records it, and the next start retries.
+  }
 }
 
 function clearLinkToken(): void {
@@ -57,7 +68,8 @@ interface AuthContextValue {
   devLogin: (email: string) => void;
   logout: () => Promise<void>;
   /**
-   * The account-link flow ends this session: sets the sign-out gate and wipes the saved trips. It
+   * The account-link flow ends this session: sets the sign-out gate, wipes the saved trips and ends
+   * the device session (a rejection, when nothing answered, is thrown like a failed wipe). It
    * does not set the pending sign-out flag and does not call `endSession`: the user signs straight
    * back in through the link page. The gate stays set, the page is about to navigate.
    */
@@ -68,6 +80,12 @@ interface AuthContextValue {
   refreshUser: (reason?: FetchReason) => Promise<void>;
   /** Checks the session once more and goes to the sign-in address only if it is still needed. */
   signIn: () => Promise<void>;
+  /**
+   * For a step-up call refused because it needs the Access entrance (`isStepUpNeeded`): marks the
+   * window's login attempt, then goes to the sign-in address with `next` set to the current page.
+   * It asks nothing first: the device session is fine, only this action needs a fresh sign-in.
+   */
+  stepUpSignIn: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue>(null!);
@@ -128,6 +146,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem(DEV_EMAIL_KEY);
     setDevLoginError("Sign-in failed — is the API running with DEV_MODE=true?");
     setDevLoginPending(true);
+    // The old email's device must not answer for the next one (L12).
+    void endDeviceIgnoringResult();
   }, []);
 
   /** The existing link-token handling, unchanged. Runs after a `live` result. */
@@ -295,6 +315,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [fetchMe]);
 
+  const stepUpSignIn = useCallback(() => {
+    // H4: the sign-in address is not served offline. Do not mark an attempt or navigate.
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    // Every navigation to a login sets the window's mark, or a back-out of this one would be
+    // followed by an automatic trip (specs/PWA_TDD.md 10.4).
+    markLoginAttemptNow();
+    goToSignIn();
+  }, []);
+
   const confirmLink = useCallback(async () => {
     if (!pendingLink) return;
     try {
@@ -377,6 +406,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const wiped = offline.wipe().catch(() => undefined);
       await flightRef.current?.promise.catch(() => undefined);
       await wiped;
+      await endDeviceIgnoringResult();
       localStorage.removeItem(DEV_EMAIL_KEY);
       commitUser(null);
       setDevLoginPending(true);
@@ -423,6 +453,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // A check already in flight must not write the owner back after the wipe.
       await flightRef.current?.promise.catch(() => undefined);
       await offline.wipe();
+      // The device cookie still belongs to this user: end it before the link login. Nothing
+      // answered: throw like a failed wipe. An answer that ended nothing goes on, with
+      // device_end_pending set (N1).
+      await deviceIdle();
+      await endDevice();
     } catch (err) {
       endingRef.current = false;
       setSigningOut(false);
@@ -440,7 +475,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider value={{
       user, loading: status === "loading", status, pendingLink, confirmLink, cancelLink,
       linkResult, clearLinkResult,
-      devLoginPending, devLoginError, devLogin, logout, endForLink, signingOut, refreshUser: fetchMe, signIn,
+      devLoginPending, devLoginError, devLogin, logout, endForLink, signingOut, refreshUser: fetchMe, signIn, stepUpSignIn,
     }}>
       {children}
     </AuthContext.Provider>

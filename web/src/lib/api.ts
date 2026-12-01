@@ -4,6 +4,8 @@ import type {
   Itinerary,
   OAuthGrant,
   AdminOAuthGrant,
+  Device,
+  AdminDevice,
   OAuthClient,
   CreatedOAuthClient,
   CreateOAuthClientInput,
@@ -13,8 +15,28 @@ import type {
   AdminAuditQuery,
 } from "./types";
 import { beginRequest, reportOutcome } from "./offline/connection";
+import { INSTALLED } from "./offline/env";
+import { clearDeviceEnrolled, getDeviceEnrolled, getDeviceExchangedAt, getDeviceUser } from "./offline/flags";
+import {
+  currentMount,
+  deviceMarker,
+  endDevice,
+  exchange,
+  exchangeGeneration,
+  exchangeSettled,
+  forgetRefusedDevice,
+  isDeviceEnding,
+  isTimeoutError,
+  type Mount,
+} from "./deviceSession";
 
 const BASE = "/api";
+/** The entrance the installed app uses once its device is enrolled (DEVICE_SESSION_TDD 10.2). */
+const DEVICE_BASE = "/api/device";
+/** The message of an Access redirect on a step-up call (TDD 10.2): shown with a "Sign in" button. */
+const STEP_UP_MESSAGE = "Sign in again to do this";
+/** A request is repeated at most twice in all (TDD 10.2, N4). */
+const MAX_REPEATS = 2;
 
 export const DEV_EMAIL_KEY = "dev_user_email";
 
@@ -52,9 +74,17 @@ export function isAccessRedirect(e: unknown): boolean {
   return e instanceof ApiError && e.kind === "access_redirect";
 }
 
-/** Either of the above: request() has already moved the connection state. */
+/**
+ * True for the Access redirect of a step-up call (TDD 10.2): the device session is fine and only
+ * this action needs a fresh Access sign-in. `request()` reported nothing for it.
+ */
+export function isStepUpNeeded(e: unknown): boolean {
+  return isAccessRedirect(e) && (e as ApiError).message === STEP_UP_MESSAGE;
+}
+
+/** Either of the above: request() has already moved the connection state. A step-up redirect moved nothing. */
 export function isConnectionChange(e: unknown): boolean {
-  return isUnreachable(e) || isAccessRedirect(e);
+  return isUnreachable(e) || (isAccessRedirect(e) && !isStepUpNeeded(e));
 }
 
 /** A read is a request with no method, or GET. Everything else is a write. */
@@ -67,33 +97,75 @@ function isRead(init?: RequestInit): boolean {
  * - `quiet`: a failure of this read (no answer, timeout, 5xx) does not report `unreachable`. Set by the
  *   wrappers of every read that is not a core read (TDD 11.7). It still times out, still reports
  *   `answer` and `signin`, and throws the same error. Writes ignore it: they never report `unreachable`.
+ * - `mount`: the entrance. Default `currentMount()`: the device entrance only in the installed app with
+ *   an enrolled device, the Access entrance otherwise. A tab never uses the device entrance.
+ * - `noExchange`: a gate `401` on the device entrance is not exchanged (a repeat).
+ * - `fallback`: a refusal on the device entrance reports no outcome (`resolveIdentity` only).
+ * - `onFallback`: called when the entrance turned out to be off (or Access answered on it) and the request is
+ *   about to be repeated on the Access entrance, whose answer is then final (`resolveIdentity` only, G8).
+ * - `stepUp`: a route that needs the Access entrance (DEVICE_SESSION_TDD 7.2). An Access redirect reports
+ *   nothing and throws `ApiError("access_redirect", "Sign in again to do this")`.
  */
 interface RequestOptions {
   quiet?: boolean;
+  mount?: Mount;
+  noExchange?: boolean;
+  fallback?: boolean;
+  onFallback?: () => void;
+  stepUp?: boolean;
 }
 
 /** Marks a non-core read: see `RequestOptions.quiet`. */
 const QUIET: RequestOptions = { quiet: true };
+/** A call that is not on the device entrance's allow-list (invite pages, TDD 7.1). */
+const ACCESS: RequestOptions = { mount: "access" };
+/** A route that needs a fresh Access sign-in (TDD 7.2, F1/F2). */
+const STEP_UP: RequestOptions = { mount: "access", stepUp: true };
 
 /**
  * Sends one API request, classifies the result and reports it to the connection store.
  *
  * Reported outcome per result:
  * - `fetch` rejects, or a read times out: `unreachable` for a read, nothing for a write.
- * - Access redirect: `signin`, for reads and writes alike.
+ * - Access redirect: `signin`, for reads and writes alike (a step-up call reports nothing).
  * - 5xx: `unreachable` for a read, nothing for a write.
  * - A `quiet` read (non-core, TDD 11.7) reports no `unreachable` in either case above.
  * - Any other status, 401 included: `answer`.
  *
  * A failed write never reports `unreachable`: the form shows the error, and the next
  * read or probe decides the state.
+ *
+ * On the device entrance (DEVICE_SESSION_TDD 10.2) a `401` that carries `X-Trips-Device: session`
+ * is exchanged once (`exchange()`), and the request is repeated once. A refused device is thrown as
+ * `access_redirect` and reports `signin`, exactly as an expired Access session. A device entrance
+ * that is switched off, or an Access redirect on it, removes the flag and repeats once on the
+ * Access entrance. `repeats` counts the repeats already made; it is not part of the public options.
  */
-async function request<T>(path: string, init?: RequestInit, opts?: RequestOptions): Promise<T> {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  opts?: RequestOptions,
+  repeats = 0,
+): Promise<T> {
   const quiet = opts?.quiet === true;
-  const devEmail = import.meta.env.DEV ? localStorage.getItem(DEV_EMAIL_KEY) : null;
+  const fallback = opts?.fallback === true;
+  const stepUp = opts?.stepUp === true;
+  const onFallback = opts?.onFallback;
+  // A tab never uses the device entrance, whatever the option says.
+  const mount: Mount = INSTALLED ? (opts?.mount ?? currentMount()) : "access";
+  const onDevice = mount === "device";
   const read = isRead(init);
   const callerSignal = init?.signal ?? undefined;
+
+  // An exchange running in this page comes first, so a read cannot time out while it waits.
+  if (onDevice) await exchangeSettled();
+
   const ticket = beginRequest();
+  const devEmail = import.meta.env.DEV && !onDevice ? localStorage.getItem(DEV_EMAIL_KEY) : null;
+  // What this request was sent under, to tell later what changed while it was in flight.
+  const sentCounter = onDevice ? getDeviceExchangedAt() : 0;
+  const sentGeneration = onDevice ? exchangeGeneration() : 0;
+  const sentEnrolled = onDevice ? getDeviceEnrolled() : null;
 
   // Reads only: one controller that aborts on the timeout or on the caller's own signal.
   const controller = read ? new AbortController() : undefined;
@@ -114,6 +186,11 @@ async function request<T>(path: string, init?: RequestInit, opts?: RequestOption
     }, READ_TIMEOUT_MS);
   };
   armTimer();
+  const cleanup = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  };
 
   /** Nothing answered, or the answer did not arrive whole. The caller's own abort is passed on as it is. */
   const noAnswer = (cause: unknown): unknown => {
@@ -122,16 +199,75 @@ async function request<T>(path: string, init?: RequestInit, opts?: RequestOption
     return new ApiError(timedOut ? "timeout" : "network", "No connection");
   };
 
+  /** A new `request()` after this one is cleaned up: its own ticket, its own stall limit. */
+  const repeat = (next: RequestOptions): Promise<T> => {
+    cleanup();
+    return request<T>(path, init, { quiet, fallback, stepUp, onFallback, ...next }, repeats + 1);
+  };
+
+  /** A refused device looks like an expired Access session: `signin`, unless `fallback`. */
+  const refusedDevice = (reportTicket: number): ApiError => {
+    if (!fallback) reportOutcome("signin", reportTicket);
+    return new ApiError("access_redirect", "Unauthorized");
+  };
+
+  /** A gate `401` (TDD 10.2): what became of the device while the request was in flight. */
+  const gateRefused = async (): Promise<T> => {
+    // Another window or a sign-out ended the device, or another window enrolled afresh (N6), or a
+    // sign-out is running (G6): no request goes to the device entrance.
+    const unchanged = () => {
+      const now = getDeviceEnrolled();
+      return now !== null && now === sentEnrolled && !isDeviceEnding();
+    };
+    if (!unchanged()) throw refusedDevice(ticket);
+    const canRepeat = repeats < MAX_REPEATS;
+    // This page renewed after the request left: repeat without exchanging.
+    if (exchangeGeneration() !== sentGeneration && canRepeat) {
+      return repeat({ mount: "device", noExchange: true });
+    }
+    if (opts?.noExchange === true || !canRepeat) {
+      forgetRefusedDevice();
+      throw refusedDevice(ticket);
+    }
+    // The exchange's own outcome is reported with a ticket taken when it starts (N4).
+    cleanup();
+    const exchangeTicket = beginRequest();
+    let result: Awaited<ReturnType<typeof exchange>>;
+    try {
+      result = await exchange(sentCounter);
+    } catch (cause) {
+      if (read && !quiet) reportOutcome("unreachable", exchangeTicket);
+      throw new ApiError(isTimeoutError(cause) ? "timeout" : "network", "No connection");
+    }
+    if (result === "renewed") {
+      // The flag may have changed while the exchange ran (G6): then nothing is sent.
+      if (!unchanged()) throw refusedDevice(exchangeTicket);
+      return repeat({ mount: "device", noExchange: true });
+    }
+    if (result === "off") {
+      onFallback?.();
+      return repeat({ mount: "access" });
+    }
+    if (result === "refused") throw refusedDevice(exchangeTicket);
+    // Any other answer (403, 429, 5xx): the device was not refused, the flag stays.
+    if (result.failed < 500 || result.failed > 599) reportOutcome("answer", exchangeTicket);
+    else if (read && !quiet) reportOutcome("unreachable", exchangeTicket);
+    // A 4xx but 429 carries no status, so no page reads it as "the trip is gone" (G7). 429 and 5xx keep theirs.
+    const keepStatus = result.failed === 429 || (result.failed >= 500 && result.failed <= 599);
+    throw new ApiError("http", `Request failed: ${result.failed}`, keepStatus ? result.failed : undefined);
+  };
+
   try {
     let res: Response;
     try {
-      res = await fetch(`${BASE}${path}`, {
+      res = await fetch(`${onDevice ? DEVICE_BASE : BASE}${path}`, {
         ...init,
         ...(controller ? { signal: controller.signal } : {}),
         credentials: "include",
         redirect: "manual",
         headers: {
           "Content-Type": "application/json",
+          ...(onDevice ? { "X-Trips-Client": "pwa" } : {}),
           ...(devEmail ? { "X-Dev-User-Email": devEmail } : {}),
           ...init?.headers,
         },
@@ -141,9 +277,23 @@ async function request<T>(path: string, init?: RequestInit, opts?: RequestOption
     }
     // Headers arrived: the body gets its own full stall limit.
     armTimer();
+    const opaque = res.type === "opaqueredirect" || res.status === 0;
+    if (onDevice) {
+      const marker = deviceMarker(res);
+      // Switched off (the wrapper's marked 404) or no Bypass application (Access answered on the
+      // device path): there is no device entrance. Forget the device and ask the Access entrance.
+      if (opaque || (res.status === 404 && marker === "off")) {
+        clearDeviceEnrolled();
+        onFallback?.();
+        return await repeat({ mount: "access" });
+      }
+      if (res.status === 401 && marker === "session") return await gateRefused();
+    }
     // CF Access redirects to its login page when session expires;
     // with redirect: "manual" this shows as an opaque redirect instead of a CORS error
-    if (res.type === "opaqueredirect" || res.status === 0) {
+    if (opaque) {
+      // A step-up call reports nothing: the session is fine, only this action needs a fresh sign-in.
+      if (stepUp) throw new ApiError("access_redirect", STEP_UP_MESSAGE);
       reportOutcome("signin", ticket);
       throw new ApiError("access_redirect", "Unauthorized");
     }
@@ -176,8 +326,7 @@ async function request<T>(path: string, init?: RequestInit, opts?: RequestOption
     reportOutcome("answer", ticket);
     return data;
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    callerSignal?.removeEventListener("abort", onCallerAbort);
+    cleanup();
   }
 }
 
@@ -207,18 +356,26 @@ export const trips = {
 };
 
 // Participants
+/** True when a participant write carries a `userId` key, whatever its value (`null` included): TDD 7.2. */
+function linksAccount(data: object): boolean {
+  return "userId" in data;
+}
+
 export const participants = {
   list: (tripId: string) => request<Participant[]>(`/trips/${encodeURIComponent(tripId)}/participants`),
+  // A `userId` key in the body links an account, which needs the Access entrance (TDD 7.2).
   create: (tripId: string, data: Partial<Participant>) =>
-    request<Participant>(`/trips/${encodeURIComponent(tripId)}/participants`, {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
+    request<Participant>(
+      `/trips/${encodeURIComponent(tripId)}/participants`,
+      { method: "POST", body: JSON.stringify(data) },
+      linksAccount(data) ? STEP_UP : undefined,
+    ),
   update: (tripId: string, participantId: string, data: Partial<Participant>) =>
-    request<Participant>(`/trips/${encodeURIComponent(tripId)}/participants/${encodeURIComponent(participantId)}`, {
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
+    request<Participant>(
+      `/trips/${encodeURIComponent(tripId)}/participants/${encodeURIComponent(participantId)}`,
+      { method: "PUT", body: JSON.stringify(data) },
+      linksAccount(data) ? STEP_UP : undefined,
+    ),
   remove: (tripId: string, participantId: string) =>
     request<void>(`/trips/${encodeURIComponent(tripId)}/participants/${encodeURIComponent(participantId)}`, { method: "DELETE" }),
 };
@@ -277,25 +434,80 @@ export interface LinkPreview {
   isSelf: boolean;
 }
 
+/**
+ * The identity `startSession` starts from (DEVICE_SESSION_TDD 10.3, as amended G2, G3, G8). It never enrolls.
+ * 1. Device entrance, when `currentMount()` says so.
+ *    - A `200` whose `id` is the `device_user` is the answer. Any other `200` (another id, or no
+ *      `device_user`) ends the device (result ignored) and falls through (G2).
+ *    - A refused device (`access_redirect`) falls through. An unmarked `404` or a `403` removes the flag
+ *      first, then falls through (G3), so only an answer from the Access entrance can reach the
+ *      `no_access` row of `startSession`.
+ *    - A `429`, a `5xx`, no answer and a timeout are thrown as they are.
+ *    - When the entrance was answered `off` or by an opaque redirect, `request()` already repeated the call
+ *      on the Access entrance: that result, success or error, is final (G8).
+ * 2. Access entrance. Errors are thrown as before.
+ */
+async function resolveIdentity(): Promise<MeResponse> {
+  if (currentMount() === "device") {
+    let repeatedOnAccess = false;
+    try {
+      const me = await request<MeResponse>("/auth/me", undefined, {
+        mount: "device",
+        fallback: true,
+        onFallback: () => {
+          repeatedOnAccess = true;
+        },
+      });
+      if (repeatedOnAccess) return me;
+      const user = getDeviceUser();
+      if (user !== null && me.id === user) return me;
+      // Another user's device, or one whose user is not known: end it and ask the Access entrance.
+      endDevice().catch(() => undefined);
+    } catch (e) {
+      if (repeatedOnAccess || !(e instanceof ApiError)) throw e;
+      if (e.kind === "access_redirect") {
+        // a refused device: same as an expired Access session, so ask the Access entrance
+      } else if (e.kind === "http" && e.status !== 429 && !(e.status !== undefined && e.status >= 500)) {
+        // Any other answer of the device entrance (403, an unmarked 404 or 401, a failed exchange's
+        // 4xx with no status, G7): it cannot answer for this app. Drop the device and ask the Access
+        // entrance, so only an Access answer can ever reach `no_access` (M1, G3). 429 and 5xx are
+        // transient and thrown as they are.
+        clearDeviceEnrolled();
+      } else {
+        throw e;
+      }
+    }
+  }
+  return request<MeResponse>("/auth/me", undefined, ACCESS);
+}
+
 export const account = {
   getMe: () => request<MeResponse>("/auth/me"),
+  /** `GET /auth/me` on the Access entrance only. */
+  getAccessMe: () => request<MeResponse>("/auth/me", undefined, ACCESS),
+  resolveIdentity,
   updateProfile: (data: { name: string }) =>
     request<MeResponse>("/auth/me", { method: "PUT", body: JSON.stringify(data) }),
   generateLinkToken: () =>
-    request<{ token: string; expiresAt: string }>("/auth/me/link-token", { method: "POST" }),
+    request<{ token: string; expiresAt: string }>("/auth/me/link-token", { method: "POST" }, STEP_UP),
   previewLinkToken: (token: string) =>
-    request<LinkPreview>("/auth/me/link-preview", { method: "POST", body: JSON.stringify({ token }) }),
+    request<LinkPreview>("/auth/me/link-preview", { method: "POST", body: JSON.stringify({ token }) }, STEP_UP),
   consumeLinkToken: (token: string) =>
-    request<MeResponse>("/auth/me/link", { method: "POST", body: JSON.stringify({ token }) }),
+    request<MeResponse>("/auth/me/link", { method: "POST", body: JSON.stringify({ token }) }, STEP_UP),
   removeEmail: (emailId: string) =>
-    request<EmailEntry[]>(`/auth/me/emails/${encodeURIComponent(emailId)}`, { method: "DELETE" }),
+    request<EmailEntry[]>(`/auth/me/emails/${encodeURIComponent(emailId)}`, { method: "DELETE" }, STEP_UP),
   setPrimaryEmail: (emailId: string) =>
-    request<EmailEntry[]>(`/auth/me/emails/${encodeURIComponent(emailId)}/primary`, { method: "PUT" }),
+    request<EmailEntry[]>(`/auth/me/emails/${encodeURIComponent(emailId)}/primary`, { method: "PUT" }, STEP_UP),
 
   // Connected apps (OAuth grants). Empty list when OAuth is not configured.
   listGrants: () => request<OAuthGrant[]>("/auth/me/grants", undefined, QUIET),
   revokeGrant: (grantId: string) =>
     request<void>(`/auth/me/grants/${encodeURIComponent(grantId)}`, { method: "DELETE" }),
+
+  // Signed-in devices (device sessions). Empty list when the feature is off.
+  listDevices: () => request<Device[]>("/auth/me/devices", undefined, QUIET),
+  revokeDevice: (deviceId: string) =>
+    request<void>(`/auth/me/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
 };
 
 // Users (authenticated, for pickers)
@@ -332,18 +544,25 @@ export interface InviteInfo {
 
 export const invitesApi = {
   list: (tripId: string) => request<Invite[]>(`/trips/${encodeURIComponent(tripId)}/invites`, undefined, QUIET),
+  /**
+   * The same list with the tokens (H1). The device entrance answers `list` with `token: ""`; this goes to the
+   * Access entrance and, for an installed app, needs a fresh sign-in: a refusal throws the step-up error.
+   */
+  listStepUp: (tripId: string) => request<Invite[]>(`/trips/${encodeURIComponent(tripId)}/invites`, undefined, { ...STEP_UP, quiet: true }),
   create: (tripId: string, data: { name?: string; participantId?: string }) =>
-    request<Invite>(`/trips/${encodeURIComponent(tripId)}/invites`, {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
+    request<Invite>(
+      `/trips/${encodeURIComponent(tripId)}/invites`,
+      { method: "POST", body: JSON.stringify(data) },
+      STEP_UP,
+    ),
   revoke: (tripId: string, inviteId: string) =>
     request<void>(`/trips/${encodeURIComponent(tripId)}/invites/${encodeURIComponent(inviteId)}`, { method: "DELETE" }),
-  getInfo: (token: string) => request<InviteInfo>(`/auth/invite/${encodeURIComponent(token)}`, undefined, QUIET),
+  getInfo: (token: string) => request<InviteInfo>(`/auth/invite/${encodeURIComponent(token)}`, undefined, { ...QUIET, ...ACCESS }),
   accept: (token: string) =>
     request<{ user: { id: string; email: string; name: string; role: string } }>(
       `/auth/invite/${encodeURIComponent(token)}/accept`,
-      { method: "POST" }
+      { method: "POST" },
+      ACCESS
     ),
 };
 
@@ -370,24 +589,27 @@ export interface ServiceIdentity {
 export const admin = {
   listUsers: () => request<AppUser[]>("/admin/users", undefined, QUIET),
   createUser: (data: { email: string; name: string; role?: string }) =>
-    request<AppUser>("/admin/users", { method: "POST", body: JSON.stringify(data) }),
+    request<AppUser>("/admin/users", { method: "POST", body: JSON.stringify(data) }, STEP_UP),
   updateUser: (id: string, data: { name?: string; role?: string }) =>
-    request<AppUser>(`/admin/users/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteUser: (id: string) => request<void>(`/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    request<AppUser>(`/admin/users/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(data) }, STEP_UP),
+  deleteUser: (id: string) =>
+    request<void>(`/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" }, STEP_UP),
   mergeUsers: (keepUserId: string, mergeUserId: string) =>
-    request<AppUser & { emails: EmailEntry[] }>("/admin/users/merge", {
-      method: "POST",
-      body: JSON.stringify({ keepUserId, mergeUserId }),
-    }),
+    request<AppUser & { emails: EmailEntry[] }>(
+      "/admin/users/merge",
+      { method: "POST", body: JSON.stringify({ keepUserId, mergeUserId }) },
+      STEP_UP,
+    ),
 
   listServiceIdentities: () => request<ServiceIdentity[]>("/admin/service-identities", undefined, QUIET),
   createServiceIdentity: (data: { cfAccessSubject: string; commonName: string; userId: string }) =>
-    request<ServiceIdentity>("/admin/service-identities", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
+    request<ServiceIdentity>(
+      "/admin/service-identities",
+      { method: "POST", body: JSON.stringify(data) },
+      STEP_UP,
+    ),
   deleteServiceIdentity: (id: string) =>
-    request<void>(`/admin/service-identities/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    request<void>(`/admin/service-identities/${encodeURIComponent(id)}`, { method: "DELETE" }, STEP_UP),
 
   // OAuth grants and clients. Lists are empty when OAuth is not configured;
   // mutations then fail with OAUTH_NOT_CONFIGURED (see oauthErrorMessage).
@@ -397,14 +619,18 @@ export const admin = {
       `/admin/grants/${encodeURIComponent(userId)}/${encodeURIComponent(grantId)}`,
       { method: "DELETE" }
     ),
+  listDevices: () => request<AdminDevice[]>("/admin/devices", undefined, QUIET),
+  revokeDevice: (deviceId: string) =>
+    request<void>(`/admin/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
   listOAuthClients: () => request<OAuthClient[]>("/admin/oauth-clients", undefined, QUIET),
   createOAuthClient: (data: CreateOAuthClientInput) =>
-    request<CreatedOAuthClient>("/admin/oauth-clients", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
+    request<CreatedOAuthClient>(
+      "/admin/oauth-clients",
+      { method: "POST", body: JSON.stringify(data) },
+      STEP_UP,
+    ),
   deleteOAuthClient: (clientId: string) =>
-    request<void>(`/admin/oauth-clients/${encodeURIComponent(clientId)}`, { method: "DELETE" }),
+    request<void>(`/admin/oauth-clients/${encodeURIComponent(clientId)}`, { method: "DELETE" }, STEP_UP),
 
   // Audit log across all trips and administration events; each event carries requestId.
   audit: (q: AdminAuditQuery = {}) => request<AuditPage>(`/admin/audit${qs(q)}`, undefined, QUIET),

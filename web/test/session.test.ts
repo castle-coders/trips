@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildMe, buildTrip, apiError, withLock } from "./helpers";
+import { buildMe, buildTrip, apiError, flush, withLock } from "./helpers";
 import { fullSync } from "../src/lib/offline/sync";
 import type { MeResponse } from "../src/lib/api";
 import { reportOutcome } from "../src/lib/offline/connection";
@@ -1122,5 +1122,567 @@ describe("login attempt mark (F1)", () => {
     const fresh = await import("../src/lib/offline/session");
     expect(fresh.backedOutOfLogin()).toBe(false);
     expect(fresh.claimAutoSignIn(NOW)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Device session (DEVICE_SESSION_TDD 10.4, 12). `device` stubs are injected; the real flags run.
+// The http 404 from the resolver (step 3) is not this layer: it is covered in api.test.ts.
+// ---------------------------------------------------------------------------------------------
+import type { DeviceDeps } from "../src/lib/offline/session";
+
+const PENDING = "offline_signout_pending";
+const DEV_PENDING = "device_end_pending";
+
+function devStubs(over: Partial<DeviceDeps> = {}) {
+  const calls: string[] = [];
+  const d = {
+    getAccessMe: vi.fn(async () => {
+      calls.push("getAccessMe");
+      return ME_A;
+    }),
+    enroll: vi.fn(async () => {
+      calls.push("enroll");
+    }),
+    endDevice: vi.fn(async () => {
+      calls.push("endDevice");
+      return { ended: true };
+    }),
+    deviceIdle: vi.fn(async () => {
+      calls.push("deviceIdle");
+    }),
+    ...over,
+  } as DeviceDeps & { getAccessMe: ReturnType<typeof vi.fn>; enroll: ReturnType<typeof vi.fn>; endDevice: ReturnType<typeof vi.fn>; deviceIdle: ReturnType<typeof vi.fn> };
+  return { d, calls };
+}
+function dd(installed: boolean, getMe: () => Promise<MeResponse>, device?: DeviceDeps): SessionDeps {
+  return { installed, getMe, now: () => NOW, device };
+}
+
+describe("device session: step 0.5", () => {
+  it("runs deviceIdle then endDevice when device_end_pending is set and no sign-out is pending", async () => {
+    localStorage.setItem(DEV_PENDING, "1");
+    const { d, calls } = devStubs();
+    await startSession(dd(true, ok(), d));
+    expect(calls.slice(0, 2)).toEqual(["deviceIdle", "endDevice"]);
+  });
+
+  it("does not run when device_end_pending is not set", async () => {
+    const { d } = devStubs();
+    await startSession(dd(true, ok(), d));
+    expect(d.endDevice).not.toHaveBeenCalled();
+  });
+
+  it("does not run (as step 0.5) when a sign-out is pending: step 1 makes the one call", async () => {
+    localStorage.setItem(DEV_PENDING, "1");
+    localStorage.setItem(PENDING, "1");
+    const { d } = devStubs();
+    await startSession(dd(true, ok(), d));
+    expect(d.endDevice).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not run when device is absent", async () => {
+    localStorage.setItem(DEV_PENDING, "1");
+    const r = await startSession(dd(true, ok()));
+    expect(r).toEqual({ kind: "live", user: ME_A });
+  });
+
+  it.each([
+    ["rejects", () => Promise.reject(new Error("x"))],
+    ["answers ended:false", () => Promise.resolve({ ended: false })],
+  ])("endDevice that %s does not change the result", async (_n, impl) => {
+    localStorage.setItem(DEV_PENDING, "1");
+    const { d } = devStubs({ endDevice: vi.fn(impl) });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "live", user: ME_A });
+  });
+});
+
+describe("device session: step 1 (pending sign-out)", () => {
+  beforeEach(() => localStorage.setItem(PENDING, "1"));
+
+  // H6 (TDD 10.4b): a rejection no longer ends the start. The real endDevice sets device_end_pending before it
+  // rejects; the stub does the same.
+  const rejecting = () =>
+    vi.fn(async () => {
+      localStorage.setItem(DEV_PENDING, "1");
+      throw new Error("net");
+    });
+
+  it("1.1 endDevice rejects, then getAccessMe unreachable: signed_out, sign-out flag and device_end_pending kept", async () => {
+    const { d } = devStubs({ endDevice: rejecting(), getAccessMe: vi.fn(() => Promise.reject(apiError("network"))) });
+    const getMe = vi.fn(ok());
+    expect(await startSession(dd(true, getMe, d))).toEqual({ kind: "signed_out" });
+    expect(d.getAccessMe).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(PENDING)).not.toBeNull();
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+    expect(getMe).not.toHaveBeenCalled();
+  });
+
+  it("1.1 endDevice rejects, then getAccessMe redirect: sign-out flag cleared, device_end_pending kept, signed_out", async () => {
+    const { d } = devStubs({ endDevice: rejecting(), getAccessMe: vi.fn(() => Promise.reject(apiError("access_redirect"))) });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).toBeNull();
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+  });
+
+  it("1.1 then 1.5: endDevice rejects, getAccessMe answers 200: logout_redirect with the time recorded", async () => {
+    const { d } = devStubs({ endDevice: rejecting() });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "logout_redirect" });
+    expect(localStorage.getItem(PENDING)).toBe(NOW.toISOString());
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+  });
+
+  it("1.1 then 1.4: endDevice rejects, getAccessMe answers 200 within SIGNOUT_RETRY_MS: signed_out, no new record", async () => {
+    const recorded = new Date(NOW.getTime() - SIGNOUT_RETRY_MS + 1000).toISOString();
+    localStorage.setItem(PENDING, recorded);
+    const { d } = devStubs({ endDevice: rejecting() });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).toBe(recorded);
+  });
+
+  it("H6: a rejection then a redirect leaves device_end_pending set, and step 0.5 retries it at the next start", async () => {
+    let first = true;
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => {
+        if (first) {
+          first = false;
+          localStorage.setItem(DEV_PENDING, "1");
+          throw new Error("net");
+        }
+        localStorage.removeItem(DEV_PENDING);
+        return { ended: true };
+      }),
+      getAccessMe: vi.fn(() => Promise.reject(apiError("access_redirect"))),
+    });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).toBeNull();
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+    expect(d.endDevice).toHaveBeenCalledTimes(1);
+    // The next start: no sign-out pending, so step 0.5 sends the call again and the key is gone.
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "live", user: ME_A });
+    expect(d.endDevice).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(DEV_PENDING)).toBeNull();
+  });
+
+  it.each([[true], [false]])("1.2 answered ended:%s then getAccessMe unreachable: signed_out, flag kept", async (ended) => {
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => ({ ended })),
+      getAccessMe: vi.fn(() => Promise.reject(apiError("network"))),
+    });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).not.toBeNull();
+  });
+
+  it("1.3 getAccessMe redirect: flag cleared, signed_out", async () => {
+    const { d } = devStubs({ getAccessMe: vi.fn(() => Promise.reject(apiError("access_redirect"))) });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).toBeNull();
+  });
+
+  it("1.4 alive within SIGNOUT_RETRY_MS: signed_out, no new record", async () => {
+    const recorded = new Date(NOW.getTime() - SIGNOUT_RETRY_MS + 1000).toISOString();
+    localStorage.setItem(PENDING, recorded);
+    const { d } = devStubs();
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).toBe(recorded);
+  });
+
+  it("1.5 alive otherwise: logout_redirect and the time recorded", async () => {
+    const { d } = devStubs();
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "logout_redirect" });
+    expect(localStorage.getItem(PENDING)).toBe(NOW.toISOString());
+  });
+
+  it("1.6 epoch changed during endDevice: signed_out, flag untouched", async () => {
+    const gate = deferred<{ ended: boolean }>();
+    const { d } = devStubs({ endDevice: vi.fn(() => gate.promise) });
+    const p = startSession(dd(true, ok(), d));
+    await vi.waitFor(() => expect(d.endDevice).toHaveBeenCalled());
+    void endSession(dd(true, ok()));
+    gate.resolve({ ended: true });
+    expect(await p).toEqual({ kind: "signed_out" });
+    expect(d.getAccessMe).not.toHaveBeenCalled();
+  });
+
+  it("1.6 epoch changed during getAccessMe: signed_out even if it saw a redirect, flag kept", async () => {
+    const gate = deferred<MeResponse>();
+    const { d } = devStubs({ getAccessMe: vi.fn(() => gate.promise) });
+    const p = startSession(dd(true, ok(), d));
+    await vi.waitFor(() => expect(d.getAccessMe).toHaveBeenCalled());
+    void endSession(dd(true, ok()));
+    gate.reject(apiError("access_redirect"));
+    expect(await p).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).not.toBeNull();
+  });
+
+  it("never calls getMe and never enrolls", async () => {
+    const { d } = devStubs();
+    const getMe = vi.fn(ok());
+    await startSession(dd(true, getMe, d));
+    expect(getMe).not.toHaveBeenCalled();
+    expect(d.enroll).not.toHaveBeenCalled();
+  });
+});
+
+describe("device session: N1 (a logout that answers ended:false is never a trap)", () => {
+  it("successive starts reach logout_redirect, then signed_out with the pending flag cleared", async () => {
+    localStorage.setItem(PENDING, "1");
+    localStorage.setItem(DEV_PENDING, "1");
+    let redirect = false;
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => ({ ended: false })),
+      getAccessMe: vi.fn(() => (redirect ? Promise.reject(apiError("access_redirect")) : Promise.resolve(ME_A))),
+    });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "logout_redirect" });
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+    // Back from the logout page: the Access session is gone.
+    redirect = true;
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).toBeNull();
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+    // Later starts are not stuck.
+    expect(["signed_out", "signin_needed"]).toContain((await startSession(dd(true, fails(apiError("access_redirect")), d))).kind);
+  });
+});
+
+describe("device session: step 3", () => {
+  it("a refused device then an Access redirect is signin_needed; store and owner untouched", async () => {
+    await seed(ME_A);
+    const { d } = devStubs();
+    const r = await startSession(dd(true, fails(apiError("access_redirect")), d));
+    expect(r.kind).toBe("signin_needed");
+    expect(await snapshot()).toEqual({ owner: "user-a", ids: ["trip-1"] });
+    expect(localStorage.getItem("offline_owner_id")).toBe("user-a");
+    expect(d.enroll).not.toHaveBeenCalled();
+  });
+});
+
+describe("device session: step 4", () => {
+  it("4.1 tab, mirror differs: the wipe runs, then endDevice", async () => {
+    localStorage.setItem("offline_owner_id", "user-b");
+    await seed(ME_B);
+    let ownerAtEnd: string | null | undefined;
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => {
+        ownerAtEnd = (await store.getOwner())?.identity.id ?? null;
+        return { ended: true };
+      }),
+    });
+    expect((await startSession(dd(false, ok(), d))).kind).toBe("live");
+    expect(d.endDevice).toHaveBeenCalledTimes(1);
+    expect(ownerAtEnd).toBeNull();
+  });
+
+  // Fixed (correctness review finding 3): seed() writes the mirror, so without removing it this ran row 4.1.
+  it("4.2 tab, no mirror, store listed: the wipe runs, then endDevice", async () => {
+    await seed(ME_B);
+    localStorage.removeItem("offline_owner_id");
+    expect((await indexedDB.databases()).map((x) => x.name)).toContain(store.DB_NAME);
+    let ownerAtEnd: string | null | undefined;
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => {
+        ownerAtEnd = (await store.getOwner())?.identity.id ?? null;
+        return { ended: true };
+      }),
+    });
+    await startSession(dd(false, ok(), d));
+    expect(d.endDevice).toHaveBeenCalledTimes(1);
+    expect(ownerAtEnd).toBeNull();
+  });
+
+  it("4.2 boundary: no mirror and no listed store means no endDevice", async () => {
+    const { d } = devStubs();
+    expect((await startSession(dd(false, ok(), d))).kind).toBe("live");
+    expect(d.endDevice).not.toHaveBeenCalled();
+  });
+
+  it("a mirror equal to the user's id means no endDevice", async () => {
+    localStorage.setItem("offline_owner_id", "user-a");
+    await seed(ME_A);
+    const { d } = devStubs();
+    await startSession(dd(false, ok(), d));
+    expect(d.endDevice).not.toHaveBeenCalled();
+  });
+
+  it("4.3 installed with another owner: wiped, endDevice never called", async () => {
+    await seed(ME_B);
+    const { d } = devStubs();
+    expect((await startSession(dd(true, ok(), d))).kind).toBe("live");
+    expect(d.endDevice).not.toHaveBeenCalled();
+    expect(await snapshot()).toEqual({ owner: "user-a", ids: [] });
+  });
+
+  it("4.1 tab: a sign-out that begins during endDevice makes the start signed_out", async () => {
+    localStorage.setItem("offline_owner_id", "user-b");
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => {
+        localStorage.setItem(PENDING, "1");
+        return { ended: true };
+      }),
+    });
+    expect(await startSession(dd(false, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(d.endDevice).toHaveBeenCalledTimes(1);
+  });
+
+  it("an endDevice rejection in 4.1 does not change the result", async () => {
+    localStorage.setItem("offline_owner_id", "user-b");
+    const { d } = devStubs({ endDevice: vi.fn(() => Promise.reject(new Error("net"))) });
+    expect(await startSession(dd(false, ok(), d))).toEqual({ kind: "live", user: ME_A });
+  });
+});
+
+describe("device session: step 4 with an unreadable tab store (G4)", () => {
+  // A wipe is pending and fails again at step 0, so the tab's store is unreadable at step 4.
+  beforeEach(() => {
+    localStorage.setItem("offline_wipe_pending", "1");
+    vi.spyOn(store, "wipe").mockResolvedValue(false);
+  });
+
+  it("4.1 mirror differs: endDevice is called, the start is live, the wipe stays pending", async () => {
+    localStorage.setItem("offline_owner_id", "user-b");
+    const { d } = devStubs();
+    expect(await startSession(dd(false, ok(), d))).toEqual({ kind: "live", user: ME_A });
+    expect(d.endDevice).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem("offline_wipe_pending")).toBe("1");
+  });
+
+  it("4.2 no mirror and the store is listed: endDevice is called", async () => {
+    await seed(ME_B);
+    localStorage.removeItem("offline_owner_id");
+    expect((await indexedDB.databases()).map((x) => x.name)).toContain(store.DB_NAME);
+    const { d } = devStubs();
+    expect(await startSession(dd(false, ok(), d))).toEqual({ kind: "live", user: ME_A });
+    expect(d.endDevice).toHaveBeenCalledTimes(1);
+  });
+
+  it("no mirror and the store is not listed: endDevice is not called", async () => {
+    expect(await indexedDB.databases()).toEqual([]);
+    const { d } = devStubs();
+    expect(await startSession(dd(false, ok(), d))).toEqual({ kind: "live", user: ME_A });
+    expect(d.endDevice).not.toHaveBeenCalled();
+  });
+
+  it("a mirror equal to the user's id: endDevice is not called", async () => {
+    localStorage.setItem("offline_owner_id", "user-a");
+    const { d } = devStubs();
+    expect(await startSession(dd(false, ok(), d))).toEqual({ kind: "live", user: ME_A });
+    expect(d.endDevice).not.toHaveBeenCalled();
+  });
+
+  it("endDevice rejecting or answering ended:false leaves the result unchanged", async () => {
+    for (const impl of [() => Promise.reject(new Error("net")), () => Promise.resolve({ ended: false })]) {
+      localStorage.setItem("offline_owner_id", "user-b");
+      const { d } = devStubs({ endDevice: vi.fn(impl) });
+      expect(await startSession(dd(false, ok(), d))).toEqual({ kind: "live", user: ME_A });
+      expect(d.endDevice).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("stale() turning true before the call (during the listed-store check): signed_out, and no endDevice", async () => {
+    await seed(ME_B);
+    localStorage.removeItem("offline_owner_id");
+    const real = indexedDB.databases.bind(indexedDB);
+    vi.spyOn(indexedDB, "databases").mockImplementation(async () => {
+      // Another window signs out while this start asks whether the store is listed.
+      localStorage.setItem(PENDING, "1");
+      return real();
+    });
+    const { d } = devStubs();
+    expect(await startSession(dd(false, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(d.endDevice).not.toHaveBeenCalled();
+  });
+
+  it("stale() turning true during the call: signed_out", async () => {
+    localStorage.setItem("offline_owner_id", "user-b");
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => {
+        localStorage.setItem(PENDING, "1");
+        return { ended: true };
+      }),
+    });
+    expect(await startSession(dd(false, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(d.endDevice).toHaveBeenCalledTimes(1);
+  });
+
+  it("the installed app with an unreadable store never calls endDevice here", async () => {
+    localStorage.setItem("offline_owner_id", "user-b");
+    const { d } = devStubs();
+    await startSession(dd(true, ok(), d));
+    expect(d.endDevice).not.toHaveBeenCalled();
+  });
+});
+
+describe("device session: step 1 waits for deviceIdle", () => {
+  it("endDevice is not called until deviceIdle has resolved", async () => {
+    localStorage.setItem(PENDING, "1");
+    const idle = deferred<void>();
+    const entered = deferred<void>();
+    const { d, calls } = devStubs({
+      deviceIdle: vi.fn(async () => {
+        calls.push("deviceIdle");
+        entered.resolve();
+        await idle.promise;
+      }),
+    });
+    const p = startSession(dd(true, ok(), d));
+    await entered.promise;
+    await flush();
+    expect(d.endDevice).not.toHaveBeenCalled();
+    idle.resolve();
+    await p;
+    expect(calls.slice(0, 2)).toEqual(["deviceIdle", "endDevice"]);
+  });
+});
+
+describe("device session: step 5 (enrollment)", () => {
+  it("installed and live: enroll(stale, me.id) once, after the owner is set", async () => {
+    let ownerAtEnroll: string | null | undefined;
+    const { d } = devStubs({
+      enroll: vi.fn(async () => {
+        ownerAtEnroll = (await store.getOwner())?.identity.id ?? null;
+      }),
+    });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "live", user: ME_A });
+    expect(d.enroll).toHaveBeenCalledTimes(1);
+    const [stale, id] = d.enroll.mock.calls[0] as [() => boolean, string];
+    expect(id).toBe("user-a");
+    expect(typeof stale).toBe("function");
+    expect(ownerAtEnroll).toBe("user-a");
+  });
+
+  it("stale after enroll: signed_out with a wipe, no live", async () => {
+    const { d } = devStubs({
+      enroll: vi.fn(async () => {
+        void endSession(dd(true, ok()));
+      }),
+    });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    await vi.waitFor(async () => expect((await snapshot()).owner).toBeNull());
+  });
+
+  it("a tab never enrolls", async () => {
+    const { d } = devStubs();
+    await startSession(dd(false, ok(), d));
+    expect(d.enroll).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["offline", () => apiError("network")],
+    ["signin_needed", () => apiError("access_redirect")],
+    ["no_access", () => apiError("http", 401)],
+    ["error", () => new Error("boom")],
+  ])("no enrollment on %s", async (kind, mk) => {
+    const { d } = devStubs();
+    const r = await startSession(dd(true, fails(mk()), d));
+    expect(r.kind).toBe(kind);
+    expect(d.enroll).not.toHaveBeenCalled();
+  });
+
+  it("a sign-out started during enroll waits for deviceIdle before endDevice; the start is signed_out", async () => {
+    const gate = deferred<void>();
+    const enrollEntered = deferred<void>();
+    const idleEntered = deferred<void>();
+    const order: string[] = [];
+    const { d } = devStubs({
+      enroll: vi.fn(async () => {
+        order.push("enroll-start");
+        enrollEntered.resolve();
+        await gate.promise;
+        order.push("enroll-end");
+      }),
+      deviceIdle: vi.fn(async () => {
+        idleEntered.resolve();
+        await gate.promise;
+        order.push("idle");
+      }),
+      endDevice: vi.fn(async () => {
+        order.push("endDevice");
+        return { ended: true };
+      }),
+    });
+    const p = startSession(dd(true, ok(), d));
+    await enrollEntered.promise;
+    const e = endSession(dd(true, ok(), d));
+    // Deterministic: the sign-out has reached deviceIdle, which cannot settle before the gate opens.
+    await idleEntered.promise;
+    await flush();
+    expect(d.endDevice).not.toHaveBeenCalled();
+    gate.resolve(undefined);
+    expect(await e).toBe("logout_redirect");
+    expect(await p).toEqual({ kind: "signed_out" });
+    expect(order.indexOf("endDevice")).toBeGreaterThan(order.indexOf("idle"));
+  });
+});
+
+describe("device session: endSession", () => {
+  it("E1 to E3: no device, behaves as before", async () => {
+    expect(await endSession(dd(true, ok()))).toBe("logout_redirect");
+    expect(await endSession(dd(true, fails(apiError("network"))))).toBe("signed_out");
+    expect(localStorage.getItem(PENDING)).not.toBeNull();
+  });
+
+  it("E4: deviceIdle is awaited before endDevice", async () => {
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    const { d, calls } = devStubs({
+      deviceIdle: vi.fn(async () => {
+        calls.push("deviceIdle");
+        entered.resolve();
+        await gate.promise;
+      }),
+    });
+    const p = endSession(dd(true, ok(), d));
+    await entered.promise;
+    await flush();
+    expect(d.endDevice).not.toHaveBeenCalled();
+    gate.resolve(undefined);
+    await p;
+    expect(calls).toEqual(["deviceIdle", "endDevice"]);
+  });
+
+  it("E5 (H6): a rejection then an unreachable getMe gives signed_out with the flags set", async () => {
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => {
+        localStorage.setItem(DEV_PENDING, "1");
+        throw new Error("net");
+      }),
+    });
+    const getMe = vi.fn(fails(apiError("network")));
+    expect(await endSession(dd(true, getMe, d))).toBe("signed_out");
+    expect(getMe).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(PENDING)).not.toBeNull();
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+  });
+
+  it.each([
+    ["answers 200", ok()],
+    ["is an Access redirect", fails(apiError("access_redirect"))],
+    ["answers 503", fails(apiError("http"))],
+  ])("E5 (H6): a rejection then a reachable getMe (%s) gives logout_redirect, device_end_pending left set", async (_n, impl) => {
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => {
+        localStorage.setItem(DEV_PENDING, "1");
+        throw new Error("net");
+      }),
+    });
+    const getMe = vi.fn(impl);
+    expect(await endSession(dd(true, getMe, d))).toBe("logout_redirect");
+    expect(getMe).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+  });
+
+  it.each([[true], [false]])("E6: ended:%s gives logout_redirect", async (ended) => {
+    const { d } = devStubs({ endDevice: vi.fn(async () => ({ ended })) });
+    const getMe = vi.fn(ok());
+    expect(await endSession(dd(true, getMe, d))).toBe("logout_redirect");
+    expect(getMe).not.toHaveBeenCalled(); // H6: getMe runs only after a rejection
+  });
+
+  it.each([[true], [false]])("getMe is never called with device present (installed=%s); both call endDevice", async (installed) => {
+    const { d } = devStubs();
+    const getMe = vi.fn(ok());
+    await endSession(dd(installed, getMe, d));
+    expect(getMe).not.toHaveBeenCalled();
+    expect(d.endDevice).toHaveBeenCalledTimes(1);
   });
 });

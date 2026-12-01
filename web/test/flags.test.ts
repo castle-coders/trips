@@ -22,6 +22,24 @@ import {
   setSignoutPending,
   setWipePending,
 } from "../src/lib/offline/flags";
+import {
+  bumpDeviceExchangedAt,
+  clearDeviceEndPending,
+  clearDeviceEnrollAfter,
+  clearDeviceEnrolled,
+  DEVICE_ENROLL_BLOCK_MAX_MS,
+  getDeviceEnrollAfter,
+  getDeviceEnrolled,
+  getDeviceExchangedAt,
+  getDeviceUser,
+  isDeviceEndPending,
+  isDeviceEnrolled,
+  isDeviceEnrollBlocked,
+  setDeviceEndPending,
+  setDeviceEnrollAfter,
+  setDeviceEnrolled,
+  setDeviceUser,
+} from "../src/lib/offline/flags";
 import { MemoryStorage } from "./helpers";
 
 function throwingStorage() {
@@ -239,5 +257,140 @@ describe("login attempt mark", () => {
     vi.resetModules();
     const b = await import("../src/lib/offline/flags");
     expect(b.isLoginAttemptMarked()).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// DEVICE_SESSION_TDD 10.1: the four device keys
+// ---------------------------------------------------------------------------
+
+describe("device flags (DEVICE_SESSION_TDD 10.1)", () => {
+  const T = "2026-06-15T12:00:00.000Z";
+
+  it("device_enrolled: not enrolled by default, then set, then cleared", () => {
+    expect(getDeviceEnrolled()).toBeNull();
+    expect(isDeviceEnrolled()).toBe(false);
+    setDeviceEnrolled(T);
+    expect(getDeviceEnrolled()).toBe(T);
+    expect(isDeviceEnrolled()).toBe(true);
+    expect(localStorage.getItem("device_enrolled")).toBe(T);
+    clearDeviceEnrolled();
+    expect(isDeviceEnrolled()).toBe(false);
+    expect(localStorage.getItem("device_enrolled")).toBeNull();
+  });
+
+  it("device_user (G2): null by default, set, read back; an empty value is null", () => {
+    expect(getDeviceUser()).toBeNull();
+    setDeviceUser("user-fx-1");
+    expect(getDeviceUser()).toBe("user-fx-1");
+    expect(localStorage.getItem("device_user")).toBe("user-fx-1");
+    localStorage.setItem("device_user", "");
+    expect(getDeviceUser()).toBeNull();
+  });
+
+  it("clearDeviceEnrolled removes both device_enrolled and device_user (G2)", () => {
+    setDeviceEnrolled(T);
+    setDeviceUser("user-fx-1");
+    clearDeviceEnrolled();
+    expect(localStorage.getItem("device_enrolled")).toBeNull();
+    expect(localStorage.getItem("device_user")).toBeNull();
+    expect(getDeviceUser()).toBeNull();
+    expect(isDeviceEnrolled()).toBe(false);
+  });
+
+  it("device_enrolled: an empty value is not enrolled", () => {
+    localStorage.setItem("device_enrolled", "");
+    expect(isDeviceEnrolled()).toBe(false);
+    expect(getDeviceEnrolled()).toBeNull();
+  });
+
+  it("device_enroll_after: null by default, set, read back as stored, cleared", () => {
+    expect(getDeviceEnrollAfter()).toBeNull();
+    setDeviceEnrollAfter(T);
+    expect(getDeviceEnrollAfter()).toBe(T);
+    expect(localStorage.getItem("device_enroll_after")).toBe(T);
+    clearDeviceEnrollAfter();
+    expect(getDeviceEnrollAfter()).toBeNull();
+  });
+
+  it("device_end_pending: not pending by default, set, cleared", () => {
+    expect(isDeviceEndPending()).toBe(false);
+    setDeviceEndPending();
+    expect(isDeviceEndPending()).toBe(true);
+    expect(localStorage.getItem("device_end_pending")).toBe("1");
+    clearDeviceEndPending();
+    expect(isDeviceEndPending()).toBe(false);
+  });
+
+  it("device_exchanged_at: 0 by default, a bump adds one and returns the new value", () => {
+    expect(getDeviceExchangedAt()).toBe(0);
+    expect(bumpDeviceExchangedAt()).toBe(1);
+    expect(bumpDeviceExchangedAt()).toBe(2);
+    expect(getDeviceExchangedAt()).toBe(2);
+    expect(localStorage.getItem("device_exchanged_at")).toBe("2");
+  });
+
+  it.each(["", "abc", "-3", "1.5", "NaN", "99999999999999999999"])("device_exchanged_at: %j reads as 0, and a bump starts from 0", (raw) => {
+    localStorage.setItem("device_exchanged_at", raw);
+    expect(getDeviceExchangedAt()).toBe(0);
+    expect(bumpDeviceExchangedAt()).toBe(1);
+  });
+
+  it("blocked storage: reads give the defaults, writes do not throw", () => {
+    throwingStorage();
+    expect(getDeviceEnrolled()).toBeNull();
+    expect(isDeviceEnrolled()).toBe(false);
+    expect(getDeviceEnrollAfter()).toBeNull();
+    expect(isDeviceEnrollBlocked(new Date())).toBe(false);
+    expect(isDeviceEndPending()).toBe(false);
+    expect(getDeviceExchangedAt()).toBe(0);
+    expect(() => setDeviceEnrolled(T)).not.toThrow();
+    expect(() => clearDeviceEnrolled()).not.toThrow();
+    expect(() => setDeviceEnrollAfter(T)).not.toThrow();
+    expect(() => clearDeviceEnrollAfter()).not.toThrow();
+    expect(() => setDeviceEndPending()).not.toThrow();
+    expect(() => clearDeviceEndPending()).not.toThrow();
+    expect(() => bumpDeviceExchangedAt()).not.toThrow();
+    expect(isDeviceEnrolled()).toBe(false);
+  });
+
+  describe("isDeviceEnrollBlocked", () => {
+    const now = new Date("2026-06-15T12:00:00.000Z");
+    const at = (offsetMs: number) => new Date(now.getTime() + offsetMs).toISOString();
+
+    it("is not blocked with no value", () => {
+      expect(isDeviceEnrollBlocked(now)).toBe(false);
+    });
+    it("is not blocked by an unparseable time", () => {
+      setDeviceEnrollAfter("not a time");
+      expect(isDeviceEnrollBlocked(now)).toBe(false);
+    });
+    it("is not blocked at exactly now (0 ahead)", () => {
+      setDeviceEnrollAfter(at(0));
+      expect(isDeviceEnrollBlocked(now)).toBe(false);
+    });
+    it("is not blocked by a time in the past", () => {
+      setDeviceEnrollAfter(at(-1));
+      expect(isDeviceEnrollBlocked(now)).toBe(false);
+      setDeviceEnrollAfter(at(-DEVICE_ENROLL_BLOCK_MAX_MS));
+      expect(isDeviceEnrollBlocked(now)).toBe(false);
+    });
+    it("is blocked 1 ms ahead", () => {
+      setDeviceEnrollAfter(at(1));
+      expect(isDeviceEnrollBlocked(now)).toBe(true);
+    });
+    it("is blocked at 24 hours exactly", () => {
+      expect(DEVICE_ENROLL_BLOCK_MAX_MS).toBe(24 * 60 * 60 * 1000);
+      setDeviceEnrollAfter(at(DEVICE_ENROLL_BLOCK_MAX_MS));
+      expect(isDeviceEnrollBlocked(now)).toBe(true);
+    });
+    it("is not blocked at 24 hours + 1 ms (written under a wrong clock)", () => {
+      setDeviceEnrollAfter(at(DEVICE_ENROLL_BLOCK_MAX_MS + 1));
+      expect(isDeviceEnrollBlocked(now)).toBe(false);
+    });
+    it("is not blocked by a time far in the future", () => {
+      setDeviceEnrollAfter("2099-01-01T00:00:00.000Z");
+      expect(isDeviceEnrollBlocked(now)).toBe(false);
+    });
   });
 });

@@ -12,6 +12,7 @@ import {
   getAutoSignInAt,
   getOwnerMirror,
   isAutoSignInSignedOut,
+  isDeviceEndPending,
   isSignoutPending,
   getSignoutAttemptAt,
   isWipePending,
@@ -40,10 +41,27 @@ export type SessionStart =
   | { kind: "logout_redirect" }
   | { kind: "error"; message: string };
 
+/**
+ * What the device session adds (DEVICE_SESSION_TDD 10.4). They come in as parameters so the tests
+ * can inject them; this module imports no value from deviceSession.ts or api.ts.
+ */
+export interface DeviceDeps {
+  /** GET /auth/me on the Access entrance only. */
+  getAccessMe: () => Promise<MeResponse>;
+  /** Installed only. Never rejects. */
+  enroll: (stale: () => boolean, userId: string) => Promise<void>;
+  /** Rejects only when nothing answered. */
+  endDevice: () => Promise<{ ended: boolean }>;
+  /** Never rejects. */
+  deviceIdle: () => Promise<void>;
+}
+
 export interface SessionDeps {
   installed: boolean;
   getMe: () => Promise<MeResponse>;
   now: () => Date;
+  /** Absent: startSession and endSession behave exactly as without a device session. */
+  device?: DeviceDeps;
 }
 
 const DAY_MS = 86_400_000;
@@ -135,13 +153,39 @@ async function checkOwnerInstalled(me: MeResponse, now: Date, stale: () => boole
   return stale() ? "stale" : "ok";
 }
 
-async function checkOwnerTab(me: MeResponse, stale: () => boolean): Promise<OwnerCheck> {
+/** True when the browser lists the store (same test as the facade's wipe). Never rejects. */
+async function storeListed(): Promise<boolean> {
+  try {
+    if (typeof indexedDB === "undefined" || typeof indexedDB.databases !== "function") return false;
+    return (await indexedDB.databases()).some((d) => d.name === store.DB_NAME);
+  } catch {
+    return false;
+  }
+}
+
+async function checkOwnerTab(
+  me: MeResponse,
+  stale: () => boolean,
+  device: DeviceDeps | undefined,
+): Promise<OwnerCheck> {
   const mirror = getOwnerMirror();
   let clean = true;
+  // With a device session: rows 4.1 (mirror differs) and 4.2 (no mirror and the store is listed)
+  // end the device after the wipe. A mirror equal to me.id never does. Read before the wipe.
+  const endsDevice = device !== undefined && (mirror !== null ? mirror !== me.id : await storeListed());
   // With no mirror the owner is unknown. The facade's wipe then clears the store only when
   // the browser lists it (indexedDB.databases), and answers true at once otherwise.
   if (mirror === null || mirror !== me.id) clean = await wipe(false);
   if (stale()) return "stale";
+  if (endsDevice) {
+    // The result does not change the outcome: device_end_pending records a failure.
+    try {
+      await device.endDevice();
+    } catch {
+      // Nothing answered.
+    }
+    if (stale()) return "stale";
+  }
   return clean ? "ok" : "unwiped";
 }
 
@@ -168,13 +212,40 @@ export async function startSession(deps: SessionDeps): Promise<SessionStart> {
   let unreadable = false;
   if (isWipePending()) unreadable = !(await wipe(installed));
 
+  // 0.5 With a device session: a device that was not ended is ended again before anything else,
+  // unless step 1 sends the same call. The result and a rejection are ignored: the key records them.
+  const device = deps.device;
+  if (device && isDeviceEndPending() && !isSignoutPending()) {
+    try {
+      await device.deviceIdle();
+      await device.endDevice();
+    } catch {
+      // Nothing answered. device_end_pending stays set.
+    }
+  }
+
   // 1. Pending sign-out. Wipe first. The flag is cleared only by an Access redirect.
   if (isSignoutPending()) {
     const wiped = await wipe(installed);
     if (!wiped) unreadable = true;
     let outcome: "alive" | "unreachable" | "redirect" = "alive";
+    // With a device session the device is ended first (1.1) and the Access session is asked with
+    // getAccessMe, never getMe: that could answer from the device entrance.
+    let probe = deps.getMe;
+    if (device) {
+      probe = device.getAccessMe;
+      try {
+        await device.deviceIdle();
+        await device.endDevice();
+      } catch {
+        // H6: nothing answered the device call (a path that drops only /api/device/*, say).
+        // device_end_pending is set by endDevice. The Access entrance is still asked below: only
+        // an unreachable answer there keeps the user signed out with the flag.
+      }
+      if (epoch !== epochAtEntry) return { kind: "signed_out" };
+    }
     try {
-      await deps.getMe();
+      await probe();
     } catch (e) {
       outcome = isUnreachable(e) ? "unreachable" : isAccessRedirect(e) ? "redirect" : "alive";
     }
@@ -240,8 +311,34 @@ export async function startSession(deps: SessionDeps): Promise<SessionStart> {
 
   // 4. Owner check. Skipped while the store waits for a wipe: it may hold another user's data.
   if (!unreadable) {
-    const result = installed ? await checkOwnerInstalled(me, deps.now(), stale) : await checkOwnerTab(me, stale);
+    const result = installed
+      ? await checkOwnerInstalled(me, deps.now(), stale)
+      : await checkOwnerTab(me, stale, device);
     if (result === "stale") return signedOut();
+  } else if (!installed && device) {
+    // G4: a tab with an unreadable store (a wipe pending) still ends a device whose owner differs
+    // (4.1) or is unknown (4.2). No second wipe (step 0 did it), nothing adopted.
+    const mirror = getOwnerMirror();
+    if (mirror !== null ? mirror !== me.id : await storeListed()) {
+      if (stale()) return signedOut();
+      try {
+        await device.endDevice();
+      } catch {
+        // Nothing answered. The result is ignored.
+      }
+      if (stale()) return signedOut();
+    }
+  }
+
+  // 5. Enrollment (installed with a device session only), after the last stale() check. A sign-out
+  // that began meanwhile ends the new device inside enroll; the start then wipes and says signed_out.
+  if (installed && device) {
+    try {
+      await device.enroll(stale, me.id);
+    } catch {
+      // enroll never rejects; a rejection must not fail a signed-in start.
+    }
+    if (stale()) return signedOut();
   }
   return { kind: "live", user: me };
 }
@@ -259,6 +356,20 @@ export async function endSession(deps: SessionDeps): Promise<"logout_redirect" |
   setAutoSignInSignedOut();
   await wipe(deps.installed);
   if (getConnectionState() === "offline") return "signed_out";
+  const device = deps.device;
+  if (device) {
+    // E4: a running enrollment or exchange finishes first. E6: any answer, ended or not, proves a
+    // connection. E5 (H6): nothing answered the device call, so the connectivity check below decides:
+    // unreachable gives signed_out with the flag, anything else the logout redirect.
+    let answered = true;
+    try {
+      await device.deviceIdle();
+      await device.endDevice();
+    } catch {
+      answered = false;
+    }
+    if (answered) return "logout_redirect";
+  }
   try {
     await deps.getMe();
   } catch (e) {

@@ -26,6 +26,8 @@ import {
   shouldWriteThrough,
   type LiveLoadOutcome,
 } from "../lib/offline/pageRules";
+import { FormError } from "../components/FormError";
+import { errorText } from "../lib/stepUp";
 import { ItineraryTimeline } from "../components/ItineraryTimeline";
 import { EditTripModal } from "../components/EditTripModal";
 import { ItineraryForm } from "../components/ItineraryForm";
@@ -137,9 +139,11 @@ export function TripDetail() {
   const [inviteError, setInviteError] = useState("");
   const [inviteSuccess, setInviteSuccess] = useState("");
   const [inviteSending, setInviteSending] = useState(false);
+  const [participantInviteError, setParticipantInviteError] = useState("");
   const [allUsers, setAllUsers] = useState<UserSummary[]>([]);
   const [inviteSendingForParticipant, setInviteSendingForParticipant] = useState<Record<string, boolean>>({});
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
+  const [copyingInviteId, setCopyingInviteId] = useState<string | null>(null);
 
   // Activity section (specs/AUDIT_TDD.md 9.3): collapsed by default so nothing is
   // fetched until an Editor or Owner opens it.
@@ -250,10 +254,55 @@ export function TripDetail() {
   );
   const closeHistory = useCallback(() => setHistoryTarget(null), []);
 
-  const copyInviteLink = (id: string, link: string) => {
-    navigator.clipboard.writeText(link);
+  const showCopied = (id: string) => {
     setCopiedInviteId(id);
     setTimeout(() => setCopiedInviteId((cur) => cur === id ? null : cur), 2000);
+  };
+
+  /**
+   * Copies an invite's link. The device entrance lists invites with an empty token (TDD 10.4b H1): such a
+   * row fetches the list again with the step-up options and copies from that answer, or shows the
+   * step-up message with "Sign in". A link is never built from an empty token.
+   */
+  const inviteLinkTitle = (inv: Invite) =>
+    inv.token ? `${window.location.origin}/invite/${inv.token}` : undefined;
+
+  const copyInviteLink = async (inv: Invite) => {
+    if (!tripId) return;
+    setParticipantInviteError("");
+    let token = inv.token;
+    let fetched = false;
+    if (!token) {
+      const seq = loadSeq.current;
+      setCopyingInviteId(inv.id);
+      try {
+        const fresh = await invitesApi.listStepUp(tripId);
+        // Only a still-pending invite has a usable link (Phase 3 re-review R4).
+        token = fresh.find((x) => x.id === inv.id && x.status === "pending")?.token ?? "";
+        if (!token) {
+          setParticipantInviteError("This invite is no longer pending");
+          return;
+        }
+        fetched = true;
+        // Keep the link on the row (page state only, never the offline store), so a second tap copies
+        // inside the tap itself: Safari refuses a clipboard write made after an awaited fetch (R1).
+        if (!answeredUnderOlderLoad(seq)) {
+          const withToken = token;
+          setPendingInvites((prev) => prev.map((x) => (x.id === inv.id ? { ...x, token: withToken } : x)));
+        }
+      } catch (err: unknown) {
+        setParticipantInviteError(errorText(err, (e) => (e instanceof Error ? e.message : "Could not get the invite link")));
+        return;
+      } finally {
+        setCopyingInviteId((cur) => (cur === inv.id ? null : cur));
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/invite/${token}`);
+      showCopied(inv.id);
+    } catch {
+      setParticipantInviteError(fetched ? "Link ready. Tap “Copy invite link” again." : "Could not copy the link");
+    }
   };
 
   /**
@@ -759,7 +808,7 @@ export function TripDetail() {
                   setInviteName("");
                 }
               } catch (err: unknown) {
-                setInviteError(err instanceof Error ? err.message : "Failed to create invite");
+                setInviteError(errorText(err, (e) => (e instanceof Error ? e.message : "Failed to create invite")));
               } finally {
                 setInviteSending(false);
               }
@@ -812,7 +861,7 @@ export function TripDetail() {
             {inviteMode === "existing" && usersFailed && allUsers.length === 0 && (
               <p className="mt-2 text-sm text-red-600">Could not load users.</p>
             )}
-            {inviteError && <p className="mt-2 text-sm text-red-600">{inviteError}</p>}
+            <FormError message={inviteError} className="mt-2 text-sm text-red-600" />
             {inviteSuccess && !readOnly && (
               <div className="mt-3">
                 <p className="mb-1 text-sm text-green-600">Invite created! Share this link:</p>
@@ -849,13 +898,13 @@ export function TripDetail() {
           if (total === 0 && !(canManageParticipants && invitesFailed)) return null;
           return (
             <div className="space-y-1">
+              <FormError message={participantInviteError} className="text-sm text-red-600" />
               {canManageParticipants && invitesFailed && (
                 <p className="text-sm text-red-600">Could not load pending invites.</p>
               )}
               {[...participants].sort((a, b) => (a.userId ? 0 : 1) - (b.userId ? 0 : 1)).map((p) => {
                 const linkedInvite = inviteByParticipantId.get(p.id);
                 const hasAccount = p.userId !== null;
-                const inviteLink = linkedInvite ? `${window.location.origin}/invite/${linkedInvite.token}` : null;
                 return (
                   <div key={p.id} className={`flex items-center justify-between rounded-lg border px-3 py-2 ${hasAccount ? "border-gray-200 bg-white" : "border-dashed border-gray-200 bg-gray-50"}`}>
                     <div className="flex items-center gap-2">
@@ -889,14 +938,15 @@ export function TripDetail() {
                       {canManageParticipants ? (
                         <>
                           {!hasAccount && (
-                            inviteLink ? (
+                            linkedInvite ? (
                               <button
                                 type="button"
-                                onClick={() => copyInviteLink(linkedInvite!.id, inviteLink)}
-                                className={`text-xs transition-colors ${copiedInviteId === linkedInvite!.id ? "text-green-600" : "text-accent hover:text-accent-hover"}`}
-                                title={inviteLink}
+                                onClick={() => void copyInviteLink(linkedInvite)}
+                                disabled={copyingInviteId === linkedInvite.id}
+                                title={inviteLinkTitle(linkedInvite)}
+                                className={`text-xs transition-colors disabled:opacity-50 ${copiedInviteId === linkedInvite.id ? "text-green-600" : "text-accent hover:text-accent-hover"}`}
                               >
-                                {copiedInviteId === linkedInvite!.id ? "Copied!" : "Copy invite link"}
+                                {copiedInviteId === linkedInvite.id ? "Copied!" : "Copy invite link"}
                               </button>
                             ) : (
                               <button
@@ -904,11 +954,16 @@ export function TripDetail() {
                                 disabled={inviteSendingForParticipant[p.id]}
                                 onClick={async () => {
                                   if (!tripId) return;
+                                  setParticipantInviteError("");
                                   setInviteSendingForParticipant((s) => ({ ...s, [p.id]: true }));
                                   const seq = loadSeq.current;
                                   try {
                                     const inv = await invitesApi.create(tripId, { name: p.name, participantId: p.id });
                                     if (!answeredUnderOlderLoad(seq)) setPendingInvites((prev) => [...prev, inv]);
+                                  } catch (err: unknown) {
+                                    setParticipantInviteError(
+                                      errorText(err, (e) => (e instanceof Error ? e.message : "Failed to create invite")),
+                                    );
                                   } finally {
                                     setInviteSendingForParticipant((s) => ({ ...s, [p.id]: false }));
                                   }
@@ -1012,7 +1067,6 @@ export function TripDetail() {
                 );
               })}
               {standaloneInvites.map((inv) => {
-                const inviteLink = `${window.location.origin}/invite/${inv.token}`;
                 return (
                   <div key={inv.id} className="flex items-center justify-between rounded-lg border border-dashed border-gray-200 bg-gray-50 px-3 py-2">
                     <div className="flex items-center gap-2">
@@ -1025,9 +1079,10 @@ export function TripDetail() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => copyInviteLink(inv.id, inviteLink)}
-                        className={`text-xs transition-colors ${copiedInviteId === inv.id ? "text-green-600" : "text-accent hover:text-accent-hover"}`}
-                        title={inviteLink}
+                        onClick={() => void copyInviteLink(inv)}
+                        disabled={copyingInviteId === inv.id}
+                        title={inviteLinkTitle(inv)}
+                        className={`text-xs transition-colors disabled:opacity-50 ${copiedInviteId === inv.id ? "text-green-600" : "text-accent hover:text-accent-hover"}`}
                       >
                         {copiedInviteId === inv.id ? "Copied!" : "Copy invite link"}
                       </button>

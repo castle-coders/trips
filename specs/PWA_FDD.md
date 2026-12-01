@@ -234,6 +234,15 @@ Other surfaces:
 
 ### 5.7 Sign-in, session expiry, sign-out and switching users
 
+*Amended 2026-12-01 (device sessions, `specs/DEVICE_SESSION_FDD.md` 11, as built).* With device sessions switched on, the installed app holds a device of its own and stays signed in while it is used. This section changes in five ways:
+- **Sign-out** also ends the device. The call that ends it is the connectivity check. Saved trips are still wiped first.
+- **A tab where a different user signs in** also ends the shared device (Android, desktop).
+- **The start** asks the device entrance first, then the Access entrance, and enrolls at the end when installed.
+- **A session that runs out while the app is open** is renewed without a login.
+- **A pending sign-out** ends the device first at the next start with a connection.
+
+With the switch off, this section stands as written. Details: `specs/DEVICE_SESSION_TDD.md` 10.
+
 The store has one owner: the user from the last successful `GET /auth/me`. That identity (id, name, email, role, avatar URL) is saved with the store so the app can start without a connection. Only the installed app writes them.
 
 At start:

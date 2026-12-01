@@ -4,7 +4,7 @@ Orchestration plan for implementing `specs/DEVICE_SESSION_TDD.md` sections 5 to 
 
 Agents do every verification an agent can do, on this machine's iPhone Simulator, Android emulator and desktop Chrome. The user's part is what an agent may not do (ship a branch, change Cloudflare, set the switch) and the few checks no agent can do (see "Who verifies what").
 
-Status: not started. Log in `specs/DEVICE_SESSION_SWARM_LOG.md`.
+Status: Phases 0 to 4 done (2026-12-01); Checkpoint A done (#52 merged, Bypass created); Checkpoint B (ship claude/device-web, set the switch, Part 2 and Part 3 of the checklist) open. Log in `specs/DEVICE_SESSION_SWARM_LOG.md`.
 
 Already done and not in this plan: the hosting change (TDD 4, PRs #44 and #45) and the offline PWA (`specs/PWA_SWARM.md`, PRs #46 to #50). Not built here: binding the token to a key on the device (FDD 13).
 

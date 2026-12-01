@@ -287,3 +287,178 @@ export function fetchCall(mock: FetchMock, n = 0): { url: string; init: RequestI
   if (!call) throw new Error(`fetch was called ${mock.mock.calls.length} time(s), no call ${n}`);
   return { url: String(call[0]), init: call[1] };
 }
+
+// ---------------------------------------------------------------------------
+// Device sessions (DEVICE_SESSION_TDD 10): Web Locks, routed fetch, installed-app module graph
+// ---------------------------------------------------------------------------
+
+/** A response with the `X-Trips-Device` marker of the wrapper or the gate (`session`, `off`, `not-allowed`). */
+export function markedResponse(status: number, marker: string, body: unknown = { error: "fake" }): Response {
+  return new Response(status === 204 ? null : JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", "X-Trips-Device": marker },
+  });
+}
+
+/** A gate `401`: the one that leads to an exchange. */
+export function gate401(): Response {
+  return markedResponse(401, "session", { error: "Unauthorized" });
+}
+
+export type RouteAnswer = Response | Error | ((init: RequestInit | undefined) => Response | Error | Promise<Response | Error>);
+
+/**
+ * A fetch that answers by "METHOD /url". Each key takes an answer or a list consumed one per call,
+ * the last one repeating (a `Response` is cloned, so a repeat can be read again). A call no key
+ * matches rejects with a clear error and is recorded in `unrouted`. Use `sentTo(mock)` for the log.
+ */
+export function routedFetch(routes: Record<string, RouteAnswer | RouteAnswer[]>): FetchMock & { unrouted: string[] } {
+  const counts = new Map<string, number>();
+  const unrouted: string[] = [];
+  const mock = vi.fn<typeof fetch>(async (input, init) => {
+    const key = `${(init?.method ?? "GET").toUpperCase()} ${String(input)}`;
+    const entry = routes[key];
+    if (entry === undefined) {
+      unrouted.push(key);
+      throw new Error(`routedFetch: no route for ${key}`);
+    }
+    const list = Array.isArray(entry) ? entry : [entry];
+    const n = counts.get(key) ?? 0;
+    counts.set(key, n + 1);
+    let answer = list[Math.min(n, list.length - 1)];
+    if (typeof answer === "function") answer = await answer(init);
+    if (answer instanceof Error) throw answer;
+    return answer instanceof Response ? answer.clone() : answer;
+  }) as FetchMock & { unrouted: string[] };
+  mock.unrouted = unrouted;
+  return mock;
+}
+
+/** The "METHOD /url" of every call so far. */
+export function sentTo(mock: FetchMock): string[] {
+  return mock.mock.calls.map(([input, init]) => `${(init?.method ?? "GET").toUpperCase()} ${String(input)}`);
+}
+
+/** The headers of the nth call as a plain object. */
+export function sentHeaders(mock: FetchMock, n = 0): Record<string, string> {
+  return { ...((fetchCall(mock, n).init?.headers ?? {}) as Record<string, string>) };
+}
+
+/** A promise settled from outside. */
+export function deferred<T = void>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void } {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Lets pending promise callbacks run (several rounds). */
+export async function flush(rounds = 20): Promise<void> {
+  for (let i = 0; i < rounds; i++) await Promise.resolve();
+}
+
+/**
+ * A working stand-in for `navigator.locks`: exclusive, first come first served, and a pending
+ * request rejects with the signal's reason when the signal aborts, as the real one does.
+ */
+export interface FakeLocks {
+  request: (name: string, opts: { signal?: AbortSignal }, cb: () => Promise<unknown>) => Promise<unknown>;
+  /** Names requested, in order. */
+  requested: string[];
+  /** How many callbacks have been granted. */
+  granted: number;
+  /** Holds the lock until `release()`; resolves once it is granted. */
+  hold: () => Promise<{ release: () => void }>;
+}
+
+export function fakeLocks(): FakeLocks {
+  let tail: Promise<unknown> = Promise.resolve();
+  const self: FakeLocks = {
+    requested: [],
+    granted: 0,
+    request(name, opts, cb) {
+      self.requested.push(name);
+      const prev = tail;
+      let release!: () => void;
+      const mine = new Promise<void>((r) => (release = r));
+      tail = Promise.all([prev, mine]);
+      return new Promise((resolve, reject) => {
+        let done = false;
+        const signal = opts?.signal;
+        const onAbort = () => {
+          if (done) return;
+          done = true;
+          release();
+          reject(signal?.reason);
+        };
+        if (signal?.aborted) return onAbort();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        void prev.then(() => {
+          if (done) return;
+          done = true;
+          signal?.removeEventListener("abort", onAbort);
+          self.granted += 1;
+          Promise.resolve()
+            .then(cb)
+            .then(resolve, reject)
+            .finally(release);
+        });
+      });
+    },
+    async hold() {
+      const gate = deferred();
+      const got = deferred();
+      void self.request("trips-device", {}, () => {
+        got.resolve();
+        return gate.promise;
+      });
+      await got.promise;
+      return { release: () => gate.resolve() };
+    },
+  };
+  return self;
+}
+
+export interface FreshDevice {
+  api: typeof import("../src/lib/api");
+  connection: typeof import("../src/lib/offline/connection");
+  device: typeof import("../src/lib/deviceSession");
+  flags: typeof import("../src/lib/offline/flags");
+  /** The lock stand-in installed as `navigator.locks`, or null when there is none. */
+  locks: FakeLocks | null;
+}
+
+export interface FreshDeviceOptions {
+  /** The installed app (default true). A tab is `false`. */
+  installed?: boolean;
+  /** Stub `navigator.locks` in (default true) or out. */
+  locks?: boolean;
+  /** `import.meta.env.DEV` (default true, as under vitest). Installed with DEV off goes through `matchMedia`. */
+  dev?: boolean;
+}
+
+/**
+ * One fresh module graph (api, connection, deviceSession, flags) in which `INSTALLED` and
+ * `navigator.locks` are what the options say. `INSTALLED` is fixed at module load, so this resets
+ * the registry. Install the fetch stub after it (or before; both are read at call time).
+ * As with `freshApi`, `ApiError` of the returned `api` is a different class from the static import.
+ */
+export async function freshDevice(opts: FreshDeviceOptions = {}): Promise<FreshDevice> {
+  const { installed = true, locks = true, dev = true } = opts;
+  vi.resetModules();
+  vi.stubEnv("DEV", dev);
+  const lock = locks ? fakeLocks() : null;
+  vi.stubGlobal("navigator", lock ? { onLine: true, locks: lock } : { onLine: true });
+  if (installed) {
+    if (dev) localStorage.setItem("dev_force_installed", "1");
+    else vi.stubGlobal("window", { matchMedia: () => ({ matches: true }) });
+  }
+  const api = await import("../src/lib/api");
+  const connection = await import("../src/lib/offline/connection");
+  const device = await import("../src/lib/deviceSession");
+  const flags = await import("../src/lib/offline/flags");
+  return { api, connection, device, flags, locks: lock };
+}

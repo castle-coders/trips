@@ -133,6 +133,8 @@ export const WEB_CLIENT_PATHS: ReadonlyArray<{ method: string; path: string; kin
   { method: "PUT", path: "/auth/me/emails/{id}/primary", kind: "stepup" },
   { method: "GET", path: "/auth/me/grants", kind: "device" },
   { method: "DELETE", path: "/auth/me/grants/{id}", kind: "device" },
+  { method: "GET", path: "/auth/me/devices", kind: "device" },
+  { method: "DELETE", path: "/auth/me/devices/{id}", kind: "device" },
   { method: "GET", path: "/auth/users", kind: "device" },
   { method: "GET", path: "/auth/invite/{token}", kind: "access" },
   { method: "POST", path: "/auth/invite/{token}/accept", kind: "access" },
@@ -146,18 +148,12 @@ export const WEB_CLIENT_PATHS: ReadonlyArray<{ method: string; path: string; kin
   { method: "DELETE", path: "/admin/service-identities/{id}", kind: "stepup" },
   { method: "GET", path: "/admin/grants", kind: "device" },
   { method: "DELETE", path: "/admin/grants/{id}/{id}", kind: "device" },
+  { method: "GET", path: "/admin/devices", kind: "device" },
+  { method: "DELETE", path: "/admin/devices/{id}", kind: "device" },
   { method: "GET", path: "/admin/oauth-clients", kind: "device" },
   { method: "POST", path: "/admin/oauth-clients", kind: "stepup" },
   { method: "DELETE", path: "/admin/oauth-clients/{id}", kind: "stepup" },
   { method: "GET", path: "/admin/audit", kind: "device" },
-];
-
-/** The installed-app lists and revocations of TDD 8.4 (the web client will call them; not in api.ts yet). */
-export const DEVICE_LIST_PATHS: ReadonlyArray<{ method: string; path: string }> = [
-  { method: "GET", path: "/auth/me/devices" },
-  { method: "DELETE", path: "/auth/me/devices/{id}" },
-  { method: "GET", path: "/admin/devices" },
-  { method: "DELETE", path: "/admin/devices/{id}" },
 ];
 
 const fill = (p: string) => p.replace(/\{[^}]*\}/g, () => crypto.randomUUID());
@@ -564,14 +560,6 @@ describe("the web client's paths against the allow-list (gap 6)", () => {
         expect(res.headers.get(MARK)).toBe("session");
       });
     }
-  }
-
-  for (const e of DEVICE_LIST_PATHS) {
-    it(`device list: ${e.method} ${e.path} reaches the device gate`, async () => {
-      const res = await deviceNoCookie(`/api/device${fill(e.path)}`, e.method);
-      expect(res.status).toBe(401);
-      expect(res.headers.get(MARK)).toBe("session");
-    });
   }
 });
 
