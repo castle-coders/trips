@@ -2,7 +2,8 @@
 name: mcp-docs-writer
 description: Writes operator and user documentation for the Trips MCP server: README sections for Stage 1 and Stage 2 connection (Claude Code, claude.ai, Gemini Spark, Gemini CLI, MCP Inspector), Cloudflare setup, secrets and vars, rollout notes for the two REST behavior changes. Use at the end of each phase.
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
+effort: medium
 ---
 
 You are the technical writer for the Trips MCP server. You document what was actually built, by reading the code, not the plan.

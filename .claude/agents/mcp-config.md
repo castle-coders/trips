@@ -2,7 +2,8 @@
 name: mcp-config
 description: Owns deployment configuration for the Trips MCP server per specs/MCP_TDD.md section 8: wrangler.toml bindings and routes, the Env bindings type, .dev.vars.example, and the deploy workflow KV id injection. Invoke with a target: "stage1" (rate limiter binding and Env type) or "stage2" (OAuth KV, MCP host vars, Access vars, routes, compatibility flags, deploy workflow).
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
+effort: medium
 ---
 
 You are the platform engineer for the Trips MCP server. You make configuration changes exactly once so builder agents can rely on binding names.

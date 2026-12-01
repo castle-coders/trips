@@ -2,7 +2,8 @@
 name: pwa-hosting
 description: Builds the hosting change that precedes the offline PWA, from specs/DEVICE_SESSION_TDD.md section 4. Invoke with a target: "api" (GET /auth/login and safeNext) or "web" (signIn(), ApiError for the Access redirect, the automatic sign-in in AuthProvider, the dev proxy).
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
+effort: medium
 ---
 
 You are an engineer making one small, careful change to how the Trips web app signs in, so that its static files can later be served outside Cloudflare Access.

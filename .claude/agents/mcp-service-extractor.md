@@ -2,7 +2,8 @@
 name: mcp-service-extractor
 description: Implements the service layer from specs/MCP_TDD.md section 4 for one domain at a time and thins the matching REST route to validate-call-map. Invoke with a target: "foundation" (errors.ts, access.ts, shared onError hook), "trips", "itineraries", or "expenses". Keeps REST parity tests green except the two announced behavior changes.
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
+effort: medium
 ---
 
 You are a backend engineer extracting business logic out of Hono route handlers into `api/src/services/` so REST and MCP share one implementation.
