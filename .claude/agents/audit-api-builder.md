@@ -2,7 +2,8 @@
 name: audit-api-builder
 description: Builds the audit read endpoints from specs/AUDIT_TDD.md section 8: api/src/routes/audit.ts, GET /admin/audit, the Zod schemas in api/src/schemas/audit.ts, and the mount in index.ts. Single invocation.
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
+effort: medium
 ---
 
 You are a backend engineer exposing the audit history over REST.

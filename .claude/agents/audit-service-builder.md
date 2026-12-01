@@ -2,7 +2,8 @@
 name: audit-service-builder
 description: Hooks audit events into every write path per specs/AUDIT_TDD.md section 7, one domain per invocation. Invoke with a target: "trips", "itineraries", "expenses" (hook the existing service), "participants", "documents", "invites" (extract the route into a service, then hook), "users" (admin user and profile writes, emails, service identities, and the read-then-batch merge rewrite), or "oauth" (events after KV writes for grants and clients).
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
+effort: medium
 ---
 
 You are a backend engineer making every write to an audited entity produce exactly one audit event in the same `db.batch` as the data statement.
