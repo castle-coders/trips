@@ -1,6 +1,7 @@
 name: Deploy API to Cloudflare Workers
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -8,8 +9,16 @@ on:
       - 'api/**'
       - '.github/workflows/deploy-api.yml'
 
+# Runs are queued, never parallel: a push run and a manual run that flips DEVICE_SESSIONS must not
+# finish out of order and leave the Worker in the state the operator did not choose.
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
 jobs:
   deploy:
+    # A manual run (workflow_dispatch, used to flip DEVICE_SESSIONS) deploys main only, never another branch.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -54,6 +63,7 @@ jobs:
           ACCESS_TOKEN_URL: ${{ secrets.ACCESS_TOKEN_URL }}
           ACCESS_JWKS_URL: ${{ secrets.ACCESS_JWKS_URL }}
           ACCESS_ISSUER: ${{ secrets.ACCESS_ISSUER }}
+          DEVICE_SESSIONS: ${{ secrets.DEVICE_SESSIONS }}
         run: |
           fail=0
           err() { echo "::error::$1"; fail=1; }
@@ -107,6 +117,13 @@ jobs:
             fi
           elif [ -n "$MCP_PUBLIC_URL" ]; then
             err "Repository secret MCP_PUBLIC_URL is set but MCP_HOST is not."
+          fi
+
+          # Device sessions switch: unset or empty leaves the feature off; the only
+          # other accepted value is exactly "on". A typo must not leave the operator
+          # believing it is on.
+          if [ -n "$DEVICE_SESSIONS" ] && [ "$DEVICE_SESSIONS" != "on" ]; then
+            err "Repository secret DEVICE_SESSIONS must be empty or exactly 'on'."
           fi
 
           exit "$fail"
@@ -174,7 +191,14 @@ jobs:
           ACCESS_TOKEN_URL: ${{ secrets.ACCESS_TOKEN_URL }}
           ACCESS_JWKS_URL: ${{ secrets.ACCESS_JWKS_URL }}
           ACCESS_ISSUER: ${{ secrets.ACCESS_ISSUER }}
+          DEVICE_SESSIONS: ${{ secrets.DEVICE_SESSIONS }}
         run: |
+          # Device sessions: passed only when the secret is non-empty (validated as
+          # exactly "on" above). Otherwise the committed default "" keeps it off.
+          device_args=()
+          if [ -n "$DEVICE_SESSIONS" ]; then
+            device_args+=(--var "DEVICE_SESSIONS:${DEVICE_SESSIONS}")
+          fi
           host="$(printf '%s' "$MCP_HOST" | tr 'A-Z' 'a-z')"
           npx wrangler deploy \
             --var "BOOTSTRAP_ADMIN_EMAIL:${BOOTSTRAP_ADMIN_EMAIL}" \
@@ -184,4 +208,5 @@ jobs:
             --var "ACCESS_AUTHORIZATION_URL:${ACCESS_AUTHORIZATION_URL}" \
             --var "ACCESS_TOKEN_URL:${ACCESS_TOKEN_URL}" \
             --var "ACCESS_JWKS_URL:${ACCESS_JWKS_URL}" \
-            --var "ACCESS_ISSUER:${ACCESS_ISSUER}"
+            --var "ACCESS_ISSUER:${ACCESS_ISSUER}" \
+            "${device_args[@]}"

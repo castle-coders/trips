@@ -206,7 +206,7 @@ Parallel agents in the same line must touch disjoint files.
 | api audit | `Channel` in `api/src/db/index.ts`, `api/src/services/audit.ts`, `api/src/schemas/audit.ts` |
 | api service | `api/src/services/deviceSessions.ts` |
 | api entrance | The default export of `api/src/index.ts`, `api/src/lib/mount.ts`, `api/src/lib/sessionCookies.ts`, `api/src/middleware/auth.ts`, `api/src/middleware/sameOrigin.ts`, `api/src/middleware/rateLimit.ts` |
-| api routes | `api/src/routes/session.ts`, `api/src/schemas/device.ts`, the device handlers in `api/src/routes/auth.ts` and `api/src/routes/admin.ts`, the mount lines in `api/src/index.ts` |
+| api routes | `api/src/routes/session.ts`, `api/src/schemas/device.ts`, the device handlers in `api/src/routes/auth.ts` and `api/src/routes/admin.ts`, the mount lines in `api/src/index.ts`, and (amended 2026-11-30, TDD 7.2) the step-up guards on the existing routes in `auth.ts`, `admin.ts`, `invites.ts` and the `userId` check in `participants.ts` |
 | web client | `web/src/lib/deviceSession.ts`, `web/src/lib/api.ts`, `web/src/lib/offline/flags.ts` |
 | web session | `web/src/lib/offline/session.ts` |
 | web auth | `web/src/lib/auth.tsx`, and `web/src/lib/offline/OfflineProvider.tsx` where the amended TDD says so |

@@ -37,6 +37,16 @@ ACCESS_AUTHORIZATION_URL = ""  # Access for SaaS OIDC authorization endpoint
 ACCESS_TOKEN_URL = ""          # Access for SaaS OIDC token endpoint
 ACCESS_JWKS_URL = ""           # Access for SaaS OIDC JWKS endpoint
 ACCESS_ISSUER = ""             # Access for SaaS OIDC issuer (id_token iss)
+# Device sessions (the second way in, DEVICE_SESSION_TDD 2). DEVICE_SESSIONS is
+# empty by default, which keeps the feature off: the device entrance and
+# enrollment answer 404. Never set it here. The deploy workflow passes
+# `--var DEVICE_SESSIONS:on` from the repository secret of the same name; for
+# local dev see .dev.vars.example. The durations are committed defaults, read
+# and bounded by deviceSessionConfig (a bad value falls back to the default).
+DEVICE_SESSIONS = ""           # "on" enables the feature; anything else leaves it inert
+DEVICE_SESSION_TTL_HOURS = "24"  # session lifetime, 1 to 168
+DEVICE_IDLE_DAYS = "30"          # device idle limit, 1 to 365
+DEVICE_MAX_AGE_DAYS = "180"      # device absolute limit, 0 to 3650; "0" turns it off
 
 [observability]
 enabled = true
@@ -76,3 +86,19 @@ name = "OAUTH_RATE_LIMITER"
 type = "ratelimit"
 namespace_id = "1003"
 simple = { limit = 30, period = 60 }
+
+# Per IP, keyed on cf-connecting-ip. Applied to the exchange (/api/device/session/exchange)
+# and to enrollment (/api/auth/device), never to sign-out. DEVICE_SESSION_TDD 8.2, 8.5.
+[[unsafe.bindings]]
+name = "SESSION_RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1004"
+simple = { limit = 30, period = 60 }
+
+# Per IP, keyed on cf-connecting-ip. Counts only refused device-session
+# requests on the device entrance (TDD 7.3); a valid session never calls it.
+[[unsafe.bindings]]
+name = "DEVICE_AUTH_RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1005"
+simple = { limit = 60, period = 60 }

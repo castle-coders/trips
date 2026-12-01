@@ -460,6 +460,7 @@ describe("pickSnapshot / allow-lists (TDD 6.4)", () => {
       service_identity: ["id", "cfAccessSubject", "commonName", "userId"],
       oauth_grant: ["grantId", "userId", "clientId", "clientName", "scopes", "createdAt"],
       oauth_client: ["clientId", "clientName", "redirectUris", "tokenEndpointAuthMethod"],
+      device_session: ["id", "userId", "label", "lastSeenAt"],
     });
   });
 });
@@ -986,7 +987,7 @@ describe("append-only surface", () => {
 
   it("entity type coverage: every EntityType has an allow-list and a label", () => {
     const types: EntityType[] = [...ENTITY_TYPES];
-    expect(types).toHaveLength(11);
+    expect(types).toHaveLength(12);
     for (const t of types) {
       expect(SNAPSHOT_COLUMNS[t].length).toBeGreaterThan(0);
       expect(typeof labelFor(t, {})).toBe("string");

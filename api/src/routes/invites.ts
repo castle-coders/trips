@@ -1,5 +1,6 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { getDb, type Env } from "../db";
+import { requireMount } from "../lib/mount";
 import { createInvite, deleteInvite, listInvites } from "../services/invites";
 
 const app = new OpenAPIHono<Env>();
@@ -58,6 +59,7 @@ app.openapi(
   createRoute({
     method: "post",
     path: "/",
+    middleware: [requireMount("access")],
     tags: ["Invites"],
     request: {
       params: z.object({ tripId: z.string().uuid() }),
