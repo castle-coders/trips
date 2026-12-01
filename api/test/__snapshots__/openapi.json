@@ -213,6 +213,41 @@
           "expiresAt"
         ]
       },
+      "Device": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "ISO 8601"
+          },
+          "lastSeenAt": {
+            "type": "string",
+            "description": "ISO 8601"
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "ISO 8601; the earlier of the idle and the absolute limit"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "True for the device whose session made the request"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "createdAt",
+          "lastSeenAt",
+          "expiresAt",
+          "current"
+        ]
+      },
       "LinkPreviewRequest2": {
         "type": "object",
         "properties": {
@@ -1074,6 +1109,7 @@
               "mcp_stage1",
               "mcp_oauth",
               "dev",
+              "device_session",
               "backfill"
             ]
           },
@@ -1184,7 +1220,8 @@
           "user_email",
           "service_identity",
           "oauth_grant",
-          "oauth_client"
+          "oauth_client",
+          "device_session"
         ]
       },
       "AuditAction": {
@@ -1481,6 +1518,32 @@
         "required": [
           "clientName",
           "redirectUris"
+        ]
+      },
+      "AdminDevice": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Device"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "userId": {
+                "type": "string"
+              },
+              "userName": {
+                "type": "string"
+              },
+              "userEmail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "userId",
+              "userName",
+              "userEmail"
+            ]
+          }
         ]
       }
     },
@@ -1905,6 +1968,72 @@
           },
           "503": {
             "description": "OAuth (Stage 2) is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/me/devices": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "List your installed-app devices",
+        "responses": {
+          "200": {
+            "description": "Your active devices, most recently used first; empty when device sessions are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Device"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/me/devices/{deviceId}": {
+      "delete": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Sign one of your installed-app devices out",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "deviceId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Device signed out"
+          },
+          "404": {
+            "description": "Not one of your devices, or device sessions are off",
             "content": {
               "application/json": {
                 "schema": {
@@ -3873,6 +4002,72 @@
         }
       }
     },
+    "/admin/devices": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "List every user's installed-app devices",
+        "responses": {
+          "200": {
+            "description": "Active devices, most recently used first; empty when device sessions are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminDevice"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/devices/{deviceId}": {
+      "delete": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Sign an installed-app device out",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "deviceId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Device signed out"
+          },
+          "404": {
+            "description": "Not found, or device sessions are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/audit": {
       "get": {
         "tags": [
@@ -3977,7 +4172,8 @@
                 "service_token",
                 "mcp_stage1",
                 "mcp_oauth",
-                "dev"
+                "dev",
+                "device_session"
               ]
             },
             "required": false,

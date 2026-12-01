@@ -9,7 +9,7 @@ export interface AuthUser {
   role: string;
 }
 
-export type Channel = "web" | "service_token" | "mcp_stage1" | "mcp_oauth" | "dev";
+export type Channel = "web" | "service_token" | "mcp_stage1" | "mcp_oauth" | "dev" | "device_session";
 
 export interface Actor extends AuthUser {
   channel: Channel;
@@ -85,6 +85,19 @@ export type Env = {
     /** Secrets (`wrangler secret put`): Access for SaaS OIDC client credentials. */
     ACCESS_CLIENT_ID?: string;
     ACCESS_CLIENT_SECRET?: string;
+
+    // --- Device sessions (DEVICE_SESSION_TDD 2) ---
+
+    /** "on" enables the device entrance and enrollment; anything else leaves them answering 404. */
+    DEVICE_SESSIONS?: string;
+    /** Whole-number durations as strings; read only through deviceSessionConfig. */
+    DEVICE_SESSION_TTL_HOURS?: string;
+    DEVICE_IDLE_DAYS?: string;
+    DEVICE_MAX_AGE_DAYS?: string;
+    /** Per-IP limiter on the device session routes (namespace 1004). */
+    SESSION_RATE_LIMITER?: RateLimiter;
+    /** Per-IP limiter counting refused device-session requests (namespace 1005). */
+    DEVICE_AUTH_RATE_LIMITER?: RateLimiter;
   };
   Variables: {
     user: Actor;

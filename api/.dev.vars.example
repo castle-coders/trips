@@ -15,7 +15,8 @@
 # the Stage 2 vars below (committed as empty strings, so Stage 2 is off).
 #
 # Bindings (no entry needed): DB (local D1), OAUTH_KV (local KV),
-# EVAL_RATE_LIMITER, MCP_RATE_LIMITER, OAUTH_RATE_LIMITER are all simulated
+# EVAL_RATE_LIMITER, MCP_RATE_LIMITER, OAUTH_RATE_LIMITER, SESSION_RATE_LIMITER,
+# DEVICE_AUTH_RATE_LIMITER are all simulated
 # locally by wrangler dev from wrangler.toml.
 
 # --- Vars: existing app ---
@@ -77,3 +78,27 @@
 # Worker is a confidential client to Access (and also sends PKCE).
 # ACCESS_CLIENT_ID=
 # ACCESS_CLIENT_SECRET=
+
+# --- Vars: device sessions (DEVICE_SESSION_TDD 2) ---
+#
+# DEVICE_SESSIONS is "" in wrangler.toml, so the feature is OFF by default: the
+# device entrance and enrollment answer 404. Switch it on locally in one of two
+# ways. Do NOT put it in .dev.vars: that file is committed and the test pool
+# reads it, which would turn the switch on in every test file.
+#   1. On the command line:
+#        npm run dev -- --var DEVICE_SESSIONS:on
+#   2. In the gitignored .dev.vars.local, loaded explicitly (plain `wrangler dev`
+#      reads only .dev.vars):
+#        npx wrangler dev --env-file .dev.vars --env-file .dev.vars.local
+#      with this line in .dev.vars.local:
+#        DEVICE_SESSIONS=on
+# Production: the deploy workflow passes it from the DEVICE_SESSIONS repository
+# secret (empty or exactly "on"), then run "Deploy API" by hand to apply it.
+# DEVICE_SESSIONS=
+
+# Durations. Committed defaults in wrangler.toml; override here only to try
+# other values. A missing, non-numeric or out-of-range value falls back to the
+# default.
+# DEVICE_SESSION_TTL_HOURS=24   # 1 to 168
+# DEVICE_IDLE_DAYS=30           # 1 to 365
+# DEVICE_MAX_AGE_DAYS=180       # 0 to 3650, 0 turns the absolute limit off

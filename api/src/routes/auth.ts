@@ -1,6 +1,12 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { eq } from "drizzle-orm";
 import { getDb, requestIdFrom, type Actor, type Env } from "../db";
+import { requireMount } from "../lib/mount";
+import { setSessionCookies } from "../lib/sessionCookies";
+import { sameOrigin } from "../middleware/sameOrigin";
+import { sessionRateLimit } from "../middleware/rateLimit";
+import { DeviceIdParamSchema, DeviceSchema } from "../schemas/device";
+import { deviceLabel, deviceSessionConfig, enrollDevice, listDevices, revokeDevice } from "../services/deviceSessions";
 import { users, userEmails, accountLinkTokens, invites, trips } from "../db/schema";
 import { authMiddleware, jwtOnlyMiddleware, findUserByEmail, createUserWithEmail } from "../middleware/auth";
 import { acceptInvite } from "../services/invites";
@@ -373,6 +379,7 @@ app.openapi(
   createRoute({
     method: "post",
     path: "/me/link-token",
+    middleware: [requireMount("access")],
     tags: ["Auth"],
     responses: {
       200: {
@@ -423,6 +430,7 @@ app.openapi(
   createRoute({
     method: "post",
     path: "/me/link-preview",
+    middleware: [requireMount("access")],
     tags: ["Auth"],
     request: {
       body: {
@@ -483,6 +491,7 @@ app.openapi(
   createRoute({
     method: "post",
     path: "/me/link",
+    middleware: [requireMount("access")],
     tags: ["Auth"],
     request: {
       body: {
@@ -578,6 +587,7 @@ app.openapi(
   createRoute({
     method: "delete",
     path: "/me/emails/{emailId}",
+    middleware: [requireMount("access")],
     tags: ["Auth"],
     request: {
       params: z.object({ emailId: z.string() }),
@@ -611,6 +621,7 @@ app.openapi(
   createRoute({
     method: "put",
     path: "/me/emails/{emailId}/primary",
+    middleware: [requireMount("access")],
     tags: ["Auth"],
     request: {
       params: z.object({ emailId: z.string() }),
@@ -717,6 +728,84 @@ app.openapi(
       metadata: { scopes: grant.scopes, clientId: grant.clientId, selfService: true },
     });
     return c.body(null, 204);
+  }
+);
+
+// ── Installed-app devices (DEVICE_SESSION_TDD 8.4) ──
+// Covered by the authMiddleware on "/me/*" above, so both entrances reach them. With the switch
+// off the list is [] and the revoke is 404 (the web wrappers are QUIET reads).
+
+app.openapi(
+  createRoute({
+    method: "get",
+    path: "/me/devices",
+    tags: ["Auth"],
+    summary: "List your installed-app devices",
+    responses: {
+      200: {
+        description: "Your active devices, most recently used first; empty when device sessions are off",
+        content: { "application/json": { schema: z.array(DeviceSchema) } },
+      },
+    },
+  }),
+  async (c) => {
+    c.header("Cache-Control", "no-store");
+    const cfg = deviceSessionConfig(c.env);
+    if (!cfg) return c.json([], 200);
+    const actor = c.get("user");
+    const currentDeviceId = actor.channel === "device_session" ? actor.clientId : null;
+    return c.json(await listDevices(getDb(c.env.DB), actor.id, currentDeviceId, cfg, new Date()), 200);
+  }
+);
+
+app.openapi(
+  createRoute({
+    method: "delete",
+    path: "/me/devices/{deviceId}",
+    tags: ["Auth"],
+    summary: "Sign one of your installed-app devices out",
+    request: { params: DeviceIdParamSchema },
+    responses: {
+      204: { description: "Device signed out" },
+      404: {
+        description: "Not one of your devices, or device sessions are off",
+        content: { "application/json": { schema: z.object({ error: z.string() }) } },
+      },
+    },
+  }),
+  async (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!deviceSessionConfig(c.env)) return c.json({ error: "Not found" }, 404);
+    const { deviceId } = c.req.valid("param");
+    // "self": only the caller's own devices, an admin's included. Another user's is not_found.
+    await revokeDevice(getDb(c.env.DB), c.get("user"), deviceId, "self", new Date());
+    return c.body(null, 204);
+  }
+);
+
+// ── Device enrollment (DEVICE_SESSION_TDD 8.3) ──
+// Plain handler, not in the OpenAPI document. Access entrance only: a device session can never
+// enroll, and enrollDevice itself refuses any channel but web and dev (so a service token cannot).
+app.post(
+  "/device",
+  requireMount("access"),
+  async (c, next) => {
+    // First after the entrance check: with the switch off nothing else runs, no limiter, no database.
+    c.header("Cache-Control", "no-store");
+    if (!deviceSessionConfig(c.env)) return c.json({ error: "Not found" }, 404);
+    return next();
+  },
+  sameOrigin,
+  sessionRateLimit,
+  authMiddleware,
+  async (c) => {
+    const cfg = deviceSessionConfig(c.env);
+    if (!cfg) return c.json({ error: "Not found" }, 404);
+    const userAgent = c.req.header("User-Agent") ?? null;
+    const creds = await enrollDevice(getDb(c.env.DB), c.get("user"), userAgent, cfg, new Date());
+    // The only place the tokens go: the two Set-Cookie lines. The body carries neither.
+    setSessionCookies(c, creds, cfg);
+    return c.json({ id: creds.deviceId, label: deviceLabel(userAgent), sessionExpiresAt: creds.sessionExpiresAt }, 201);
   }
 );
 
@@ -1029,7 +1118,7 @@ export function safeNext(raw: string | undefined): string {
   return raw;
 }
 
-app.get("/login", (c) => {
+app.get("/login", requireMount("access"), (c) => {
   c.header("Cache-Control", "no-store");
   return c.redirect(safeNext(c.req.query("next")), 302);
 });

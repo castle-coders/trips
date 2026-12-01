@@ -1,3 +1,4 @@
+import type { Context, Next } from "hono";
 import { createMiddleware } from "hono/factory";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { getCookie } from "hono/cookie";
@@ -6,6 +7,11 @@ import type { Env, Actor, AuthUser, CfIdentity, Channel } from "../db";
 import { getDb, requestIdFrom } from "../db";
 import { users, userEmails, serviceIdentities } from "../db/schema";
 import { insertUserWithPrimaryEmail } from "../services/users";
+import { authenticateSession, deviceSessionConfig } from "../services/deviceSessions";
+import { mountOf } from "../lib/mount";
+import { cookieNames, cookieValues } from "../lib/sessionCookies";
+import { isSameOrigin, sameOriginRefusal } from "./sameOrigin";
+import { countDeviceAuthFailure } from "./rateLimit";
 
 export { findUserByEmail, createUserWithEmail };
 
@@ -138,7 +144,55 @@ async function authenticateDevUser(
   return user ? { ...user, channel: "dev", clientId: null, clientName: null, requestId } : null;
 }
 
+/**
+ * The device entrance (DEVICE_SESSION_TDD 7.3): accepts the session cookie and nothing else. It
+ * never reads Cf-Access-Jwt-Assertion, CF_Authorization, Authorization or X-Dev-User-Email, and
+ * it logs nothing (no cookie value or hash may reach a log line).
+ */
+async function deviceAuth(c: Context<Env>, next: Next): Promise<Response | void> {
+  // 1. Same-origin check. A refusal here is not a session refusal and does not count.
+  if (!isSameOrigin(c)) return sameOriginRefusal(c);
+
+  // The wrapper answers 404 before this point with the switch off. Fail closed if it did not.
+  const cfg = deviceSessionConfig(c.env);
+  if (!cfg) {
+    c.header("Cache-Control", "no-store");
+    return c.json({ error: "Not found" }, 404);
+  }
+
+  // 2. The session cookie: exactly one value, not empty. A repeated name is a planted cookie.
+  const values = cookieValues(c.req.header("Cookie"), cookieNames(new URL(c.req.url)).session);
+  const token = values.length === 1 ? values[0] : "";
+  let actor: Actor | null = null;
+
+  // 3. The session itself.
+  if (token) {
+    actor = await authenticateSession(
+      getDb(c.env.DB),
+      token,
+      cfg,
+      new Date(),
+      requestIdFrom(c.req.header("cf-ray"))
+    );
+  }
+
+  if (!actor) {
+    // The limiter is called only after a refusal; past the limit the answer is 429 (N4).
+    const allowed = await countDeviceAuthFailure(c);
+    c.header("Cache-Control", "no-store");
+    if (!allowed) return c.json({ error: "Too many requests" }, 429);
+    // The app exchanges only on a 401 with this marker (F11).
+    c.header("X-Trips-Device", "session");
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  // 4. The actor.
+  c.set("user", actor);
+  return next();
+}
+
 export const authMiddleware = createMiddleware<Env>(async (c, next) => {
+  if (mountOf(c) === "device") return deviceAuth(c, next);
   const db = getDb(c.env.DB);
   const path = c.req.path;
   const requestId = requestIdFrom(c.req.header("cf-ray"));
@@ -182,6 +236,9 @@ export const authMiddleware = createMiddleware<Env>(async (c, next) => {
  * Also sets c.var.user if the user happens to exist.
  */
 export const jwtOnlyMiddleware = createMiddleware<Env>(async (c, next) => {
+  // Second lock (Phase 1 security review L4): the invite and link flows are Access-only. The
+  // device entrance's allow-list already keeps them out.
+  if (mountOf(c) === "device") return c.json({ error: "Not found" }, 404);
   const db = getDb(c.env.DB);
   const path = c.req.path;
   const isInviteFlow = path.includes("/invite/");

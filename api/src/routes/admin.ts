@@ -1,6 +1,9 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { eq } from "drizzle-orm";
 import { getDb, type Env } from "../db";
+import { requireMount } from "../lib/mount";
+import { AdminDeviceSchema, DeviceIdParamSchema } from "../schemas/device";
+import { deviceSessionConfig, listAllDevices, revokeDevice } from "../services/deviceSessions";
 import { users, userEmails, serviceIdentities } from "../db/schema";
 import { mergeAccounts } from "../lib/merge";
 import { AdminAuditQuerySchema, AuditPageSchema } from "../schemas/audit";
@@ -89,6 +92,7 @@ app.openapi(
   createRoute({
     method: "post",
     path: "/users",
+    middleware: [requireMount("access")],
     tags: ["Admin"],
     request: {
       body: {
@@ -125,6 +129,7 @@ app.openapi(
   createRoute({
     method: "put",
     path: "/users/{userId}",
+    middleware: [requireMount("access")],
     tags: ["Admin"],
     request: {
       params: z.object({ userId: z.string().uuid() }),
@@ -162,6 +167,7 @@ app.openapi(
   createRoute({
     method: "delete",
     path: "/users/{userId}",
+    middleware: [requireMount("access")],
     tags: ["Admin"],
     request: {
       params: z.object({ userId: z.string().uuid() }),
@@ -191,6 +197,7 @@ app.openapi(
   createRoute({
     method: "post",
     path: "/users/merge",
+    middleware: [requireMount("access")],
     tags: ["Admin"],
     request: {
       body: {
@@ -319,6 +326,7 @@ app.openapi(
   createRoute({
     method: "post",
     path: "/service-identities",
+    middleware: [requireMount("access")],
     tags: ["Admin"],
     request: {
       body: {
@@ -356,6 +364,7 @@ app.openapi(
   createRoute({
     method: "delete",
     path: "/service-identities/{identityId}",
+    middleware: [requireMount("access")],
     tags: ["Admin"],
     request: {
       params: z.object({ identityId: z.string().uuid() }),
@@ -499,6 +508,7 @@ app.openapi(
   createRoute({
     method: "post",
     path: "/oauth-clients",
+    middleware: [requireMount("access")],
     tags: ["Admin"],
     summary: "Create a static confidential OAuth client (for platforms without dynamic registration)",
     description:
@@ -563,6 +573,7 @@ app.openapi(
   createRoute({
     method: "delete",
     path: "/oauth-clients/{clientId}",
+    middleware: [requireMount("access")],
     tags: ["Admin"],
     summary: "Delete a stored OAuth client and revoke all of its grants",
     request: {
@@ -595,6 +606,53 @@ app.openapi(
         tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
       },
     });
+    return c.body(null, 204);
+  }
+);
+
+// --- Installed-app devices (DEVICE_SESSION_TDD 8.4) ---
+//
+// Reachable on both entrances (revoking only removes access). requireAdmin on "/admin/*" runs
+// first. With the switch off the list is [] and the revoke is 404, as the web wrappers are QUIET.
+
+app.openapi(
+  createRoute({
+    method: "get",
+    path: "/devices",
+    tags: ["Admin"],
+    summary: "List every user's installed-app devices",
+    responses: {
+      200: {
+        description: "Active devices, most recently used first; empty when device sessions are off",
+        content: { "application/json": { schema: z.array(AdminDeviceSchema) } },
+      },
+    },
+  }),
+  async (c) => {
+    c.header("Cache-Control", "no-store");
+    const cfg = deviceSessionConfig(c.env);
+    if (!cfg) return c.json([], 200);
+    return c.json(await listAllDevices(getDb(c.env.DB), c.get("user"), cfg, new Date()), 200);
+  }
+);
+
+app.openapi(
+  createRoute({
+    method: "delete",
+    path: "/devices/{deviceId}",
+    tags: ["Admin"],
+    summary: "Sign an installed-app device out",
+    request: { params: DeviceIdParamSchema },
+    responses: {
+      204: { description: "Device signed out" },
+      404: { description: "Not found, or device sessions are off", content: { "application/json": { schema: ErrorSchema } } },
+    },
+  }),
+  async (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!deviceSessionConfig(c.env)) return c.json({ error: "Not found" }, 404);
+    const { deviceId } = c.req.valid("param");
+    await revokeDevice(getDb(c.env.DB), c.get("user"), deviceId, "admin", new Date());
     return c.body(null, 204);
   }
 );

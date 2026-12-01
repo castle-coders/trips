@@ -10,7 +10,7 @@
  *
  * Nothing here ever issues UPDATE or DELETE against audit_events (append-only, TDD 10).
  */
-import { and, desc, eq, gte, lt, lte, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gte, lt, lte, sql, type SQL } from "drizzle-orm";
 import type { Actor, AuthUser, Channel } from "../db";
 import { auditEvents } from "../db/schema";
 import { diffSnapshots, type Changes, type Snapshot } from "../lib/diff";
@@ -32,7 +32,8 @@ export type EntityType =
   | "user_email"
   | "service_identity"
   | "oauth_grant"
-  | "oauth_client";
+  | "oauth_client"
+  | "device_session";
 
 export type Action =
   | "create"
@@ -57,6 +58,7 @@ export const ENTITY_TYPES: readonly EntityType[] = [
   "service_identity",
   "oauth_grant",
   "oauth_client",
+  "device_session",
 ];
 
 export const ACTIONS: readonly Action[] = [
@@ -138,6 +140,8 @@ export const SNAPSHOT_COLUMNS: Record<EntityType, readonly string[]> = {
   service_identity: ["id", "cfAccessSubject", "commonName", "userId"],
   oauth_grant: ["grantId", "userId", "clientId", "clientName", "scopes", "createdAt"],
   oauth_client: ["clientId", "clientName", "redirectUris", "tokenEndpointAuthMethod"],
+  // No hash column and no createdAt (TDD 9, M3).
+  device_session: ["id", "userId", "label", "lastSeenAt"],
 };
 
 /**
@@ -260,6 +264,9 @@ export function labelFor(entityType: EntityType, snapshot: Snapshot | null | und
     case "oauth_client":
       label = str(s.clientName);
       break;
+    case "device_session":
+      label = str(s.label);
+      break;
   }
   return (label ?? entityType).slice(0, LABEL_MAX_LENGTH);
 }
@@ -276,6 +283,12 @@ export function labelFor(entityType: EntityType, snapshot: Snapshot | null | und
  *   present and the diff is non-empty.
  */
 export function auditInsert(db: Db, input: EventInput): AuditStatement | null {
+  const row = buildAuditRow(input);
+  return row === null ? null : buildInsert(db, row);
+}
+
+/** The row `auditInsert` writes for `input`, or null for an update with an empty diff. */
+function buildAuditRow(input: EventInput): AuditInsertRow | null {
   const { actor, action, entityType } = input;
   const before = action === "create" ? null : pickSnapshot(entityType, input.before);
   const after = action === "delete" ? null : pickSnapshot(entityType, input.after);
@@ -289,7 +302,7 @@ export function auditInsert(db: Db, input: EventInput): AuditStatement | null {
     changes = Object.keys(diff).length ? diff : null;
   }
 
-  return buildInsert(db, {
+  return {
     id: crypto.randomUUID(),
     createdAt: new Date().toISOString(),
     actorUserId: actor.id,
@@ -309,7 +322,38 @@ export function auditInsert(db: Db, input: EventInput): AuditStatement | null {
     after,
     changes,
     metadata: input.metadata ?? null,
+  };
+}
+
+/**
+ * The audit INSERT for a revocation, written only when the conditional UPDATE in the same
+ * `db.batch` is the one that revoked the row (TDD 6.4, spike item 2, review F8). Use it as
+ * the item after that UPDATE: `db.batch([update, auditInsertIfRevoked(db, input, { now, reason })])`.
+ *
+ * `revoked` must carry exactly the `now` and `reason` the UPDATE wrote into `revoked_at` and
+ * `revoked_reason`. The row is written only when
+ * `exists (device_sessions where id = input.entityId and revoked_at = now and revoked_reason = reason)`
+ * and `not exists (audit_events device_session / entityId / revoke)`. So a racing second
+ * revocation, or a later attempt on a row revoked without a record, writes nothing.
+ * `input.entityId` is the device id; `input.entityType` should be "device_session" and
+ * `input.action` "revoke". Every value is bound with its column (JSON columns encoded by
+ * Drizzle), `seq` is null (autoincrement). Returns a query builder, never `db.run(sql)`,
+ * which cannot be a batch item on D1.
+ */
+export function auditInsertIfRevoked(
+  db: Db,
+  input: EventInput,
+  revoked: { now: string; reason: string }
+): AuditStatement {
+  const row = buildAuditRow(input);
+  if (row === null) throw new Error("auditInsertIfRevoked needs an event that always produces a row");
+  const values: SQL[] = Object.entries(getTableColumns(auditEvents)).map(([key, column]) => {
+    if (key === "seq") return sql`null`;
+    return sql`${sql.param((row as Record<string, unknown>)[key] ?? null, column)}`;
   });
+  const entityId = input.entityId;
+  const select = sql`select ${sql.join(values, sql`, `)} where exists (select 1 from device_sessions where id = ${entityId} and revoked_at = ${revoked.now} and revoked_reason = ${revoked.reason}) and not exists (select 1 from audit_events where entity_type = 'device_session' and entity_id = ${entityId} and action = 'revoke')`;
+  return db.insert(auditEvents).select(select) as unknown as AuditStatement;
 }
 
 /** Run the event insert on its own (TDD 7.4). No-op when `auditInsert` returns null. */

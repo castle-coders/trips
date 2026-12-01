@@ -126,11 +126,13 @@ Gate 0: every spike item has a verdict with evidence; every gap in the table has
 
 The service is tested (line 4) before anything is built on it. `routes` follows `entrance` because both edit `api/src/index.ts`. In line 8 each QA mode runs only its own test file and does not edit `api/test/helpers/device.ts`, which `device-qa routes` creates. If two test runs interfere, the modes are run one after the other.
 
-Gate 1: `npm test`, both type checks and `npm run check:audit` pass in `api/`; every test that existed at the baseline still passes unchanged; the OpenAPI snapshot gained the four list routes and nothing else; with the switch off the test suite shows no route, cookie or row that a request can reach or create; `web/` is untouched; the live check passes; both reviewers say go. Commit.
+*Amended 2026-11-30 (Phase 0, design correctness review M3):* the two existing-test changes and the full expected snapshot difference are listed in `specs/DEVICE_SESSION_TDD.md` 12 ("Allowed changes to existing tests"); Gate 1 checks against that list.
+
+Gate 1: `npm test`, both type checks and `npm run check:audit` pass in `api/`; every test that existed at the baseline still passes unchanged, apart from the changes listed in TDD 12 ("Allowed changes to existing tests"); the OpenAPI snapshot changed exactly as that list says; with the switch off the test suite shows no route, cookie or row that a request can reach or create; `web/` is untouched; the live check passes; both reviewers say go. Commit.
 
 **Checkpoint A (user).** Ship `claude/device-api` and let the deploy finish. It applies migration `0013` and leaves the feature off. Only then create the Access application "Trips - Device sessions" on `<host>/api/device/*` with a Bypass policy (FDD 8), and say so. These two steps are the user's whole part. The orchestrator does not wait here.
 
-When the user says both are done, the orchestrator checks FDD 12 item 2 on `<host>` with `curl`, signed out: `/api/device/trips` and `/api/device/session/exchange` answer `404` from the Worker with no redirect, `/api/trips` still answers with the redirect to the Access login, and `/` still loads. The "Trips - Eval" application already shows that the longer path wins, so a failure here is a setup mistake to report, not a reason to stop the build.
+When the user says both are done, the orchestrator checks FDD 12 item 2 on `<host>` with `curl`, signed out: `/api/device/trips` and `/api/device/session/exchange` answer `404` from the Worker with no redirect, `/api/trips` still answers with the redirect to the Access login, and `/` still loads. *Amended 2026-11-30 (Phase 0 security review F7, N3):* also, with `curl --path-as-is`, `/api/device/../openapi.json`, `/api/device/%2e%2e/docs`, `/api//device/../openapi.json`, `/api/device\..\openapi.json`, `/api/Device/trips` and `/api/eval/../openapi.json` each answer an Access redirect or a `404`, never a `200`. The "Trips - Eval" application already shows that the longer path wins, so a failure here is a setup mistake to report, not a reason to stop the build.
 
 ### Phase 2: App client (`claude/device-web`)
 
@@ -204,11 +206,11 @@ Parallel agents in the same line must touch disjoint files.
 | api audit | `Channel` in `api/src/db/index.ts`, `api/src/services/audit.ts`, `api/src/schemas/audit.ts` |
 | api service | `api/src/services/deviceSessions.ts` |
 | api entrance | The default export of `api/src/index.ts`, `api/src/lib/mount.ts`, `api/src/lib/sessionCookies.ts`, `api/src/middleware/auth.ts`, `api/src/middleware/sameOrigin.ts`, `api/src/middleware/rateLimit.ts` |
-| api routes | `api/src/routes/session.ts`, `api/src/schemas/device.ts`, the device handlers in `api/src/routes/auth.ts` and `api/src/routes/admin.ts`, the mount lines in `api/src/index.ts` |
+| api routes | `api/src/routes/session.ts`, `api/src/schemas/device.ts`, the device handlers in `api/src/routes/auth.ts` and `api/src/routes/admin.ts`, the mount lines in `api/src/index.ts`, and (amended 2026-11-30, TDD 7.2) the step-up guards on the existing routes in `auth.ts`, `admin.ts`, `invites.ts` and the `userId` check in `participants.ts` |
 | web client | `web/src/lib/deviceSession.ts`, `web/src/lib/api.ts`, `web/src/lib/offline/flags.ts` |
 | web session | `web/src/lib/offline/session.ts` |
 | web auth | `web/src/lib/auth.tsx`, and `web/src/lib/offline/OfflineProvider.tsx` where the amended TDD says so |
-| web lists | `web/src/lib/types.ts`, the list wrappers in `web/src/lib/api.ts`, `web/src/lib/auditText.ts`, `web/src/components/DevicesSection.tsx`, `web/src/pages/Account.tsx`, `web/src/pages/Admin.tsx` |
+| web lists | `web/src/lib/types.ts`, the list wrappers in `web/src/lib/api.ts`, `web/src/lib/auditText.ts`, `web/src/components/DevicesSection.tsx`, `web/src/pages/Account.tsx`, `web/src/pages/Admin.tsx`, and (amended 2026-11-30, step-up call sites) `web/src/pages/TripDetail.tsx` |
 | qa | `api/test/helpers/device.ts`, the four `device` and `services.deviceSessions` test files, added cases in the audit tests and `openapi.test.ts` with its snapshot, `web/test/deviceSession.test.ts`, added cases in `web/test/api.test.ts`, `session.test.ts`, `flags.test.ts` and `auditText.test.ts` |
 | docs | `README.md`, `specs/DEVICE_SESSION_CHECKLIST.md`, `specs/DEVICE_SESSION_DEVICE_RESULTS.md`, the affected steps of `specs/PWA_DEVICE_CHECKLIST.md` |
 | verify | Nothing in the repository. The replica, the tools it installs and the evidence live in the directory outside the repository that the orchestrator names in the brief. |

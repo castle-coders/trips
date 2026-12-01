@@ -12,6 +12,7 @@ const CHANNEL_SET: Record<Channel, true> = {
   mcp_stage1: true,
   mcp_oauth: true,
   dev: true,
+  device_session: true,
 };
 export const CHANNELS = Object.keys(CHANNEL_SET) as readonly Channel[];
 

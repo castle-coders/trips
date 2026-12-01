@@ -17,6 +17,10 @@ declare global {
       // Stage 2 vars are "" in wrangler.toml; tests override them per request.
       MCP_HOST: string;
       MCP_PUBLIC_URL: string;
+      // Device sessions: the two ratelimit bindings (the pool needs them declared). The switch
+      // is not in .dev.vars; tests set it per request or per file.
+      SESSION_RATE_LIMITER: { limit(options: { key: string }): Promise<{ success: boolean }> };
+      DEVICE_AUTH_RATE_LIMITER: { limit(options: { key: string }): Promise<{ success: boolean }> };
     }
   }
 }

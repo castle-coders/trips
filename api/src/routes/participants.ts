@@ -1,5 +1,6 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { getDb, type Env } from "../db";
+import { mountOf } from "../lib/mount";
 import {
   ParticipantSchema,
   CreateParticipantSchema,
@@ -66,7 +67,10 @@ app.openapi(
   }),
   async (c) => {
     const { tripId } = c.req.valid("param");
-    const row = await createParticipant(getDb(c.env.DB), c.get("user"), tripId, c.req.valid("json"));
+    const body = c.req.valid("json");
+    // A userId links an account, which outlives the device: Access sign-in only (TDD 7.2, N2).
+    if (mountOf(c) === "device" && "userId" in body) return c.json({ error: "Not found" }, 404);
+    const row = await createParticipant(getDb(c.env.DB), c.get("user"), tripId, body);
     return c.json(row as any, 201);
   }
 );
@@ -94,12 +98,15 @@ app.openapi(
   }),
   async (c) => {
     const { tripId, participantId } = c.req.valid("param");
+    const body = c.req.valid("json");
+    // Any userId key, null included, can change who has access (TDD 7.2, N2).
+    if (mountOf(c) === "device" && "userId" in body) return c.json({ error: "Not found" }, 404);
     const updated = await updateParticipant(
       getDb(c.env.DB),
       c.get("user"),
       tripId,
       participantId,
-      c.req.valid("json")
+      body
     );
     return c.json(updated as any, 200);
   }

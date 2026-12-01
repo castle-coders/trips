@@ -13,4 +13,19 @@ describe("OpenAPI document", () => {
     const doc = await res.json();
     await expect(JSON.stringify(doc, null, 2) + "\n").toMatchFileSnapshot("./__snapshots__/openapi.json");
   });
+
+  it("documents the four device list routes and none of the session routes or enrollment", async () => {
+    const res = await anonymous().get("/openapi.json");
+    const doc = (await res.json()) as { paths: Record<string, Record<string, unknown>> };
+    const paths = Object.keys(doc.paths);
+
+    expect(Object.keys(doc.paths["/auth/me/devices"] ?? {})).toEqual(["get"]);
+    expect(Object.keys(doc.paths["/auth/me/devices/{deviceId}"] ?? {})).toEqual(["delete"]);
+    expect(Object.keys(doc.paths["/admin/devices"] ?? {})).toEqual(["get"]);
+    expect(Object.keys(doc.paths["/admin/devices/{deviceId}"] ?? {})).toEqual(["delete"]);
+
+    expect(paths.filter((p) => p.includes("/session"))).toEqual([]);
+    expect(paths.filter((p) => p.startsWith("/device") || p.includes("/api/device"))).toEqual([]);
+    expect(paths).not.toContain("/auth/device");
+  });
 });

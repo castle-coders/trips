@@ -167,3 +167,28 @@ export const auditEvents = sqliteTable(
     index("audit_events_actor_seq").on(t.actorUserId, t.seq),
   ]
 );
+
+export const deviceSessions = sqliteTable(
+  "device_sessions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    label: text("label").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    prevTokenHash: text("prev_token_hash"),
+    prevTokenRetired: integer("prev_token_retired", { mode: "boolean" }).notNull().default(false),
+    sessionHash: text("session_hash").notNull().unique(),
+    sessionExpiresAt: text("session_expires_at").notNull(),
+    createdAt: text("created_at").notNull(),
+    lastSeenAt: text("last_seen_at").notNull(),
+    maxExpiresAt: text("max_expires_at"), // null when the absolute limit is off
+    revokedAt: text("revoked_at"),
+    revokedReason: text("revoked_reason"),
+  },
+  (t) => [
+    index("device_sessions_user").on(t.userId),
+    index("device_sessions_prev").on(t.prevTokenHash),
+  ]
+);
