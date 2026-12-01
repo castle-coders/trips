@@ -135,9 +135,11 @@ Any request the installed app makes with a valid session counts, and a launch wi
 | Event | Effect on the device |
 |---|---|
 | Sign out in the installed app | The device is ended on the server, both cookies are removed, saved trips are wiped, and the Access session is ended as today. |
-| Sign out in the installed app without a connection | Saved trips are wiped at once. The device is ended on the server at the next start with a connection, before anything else. Until then the token still exists. |
+| Sign out in the installed app without a connection | Saved trips are wiped at once. The device is ended on the server at the next start with a connection, before anything else. Until then the token still exists. *(Added 2026-11-30.)* The same holds when the sign-out reached the server but the server could not end the device (an outage): the app no longer uses the device, never replaces it, and ends it at the next start of the app or a tab in that browser. If that browser is never opened again, the device lasts until the idle limit; the device lists and the operator's sign-everyone-out statement end it. |
 | Sign out in a browser tab of the same browser (Android, desktop) | The same as signing out in the app. One sign-out ends everything in that browser. |
 | A different user signs in in a tab of the same browser | The tab ends the device along with wiping the saved trips. The installed app then enrolls as the new user. |
+| Starting an account link from the Account page (added 2026-11-30) | The device is ended, with the saved trips, before the page leaves for the link login. When the app comes back it enrolls as whichever user is then signed in. Without this the device would still belong to the first user and the link would never be offered. |
+| Sign-out pending from an earlier offline sign-out (added 2026-11-30) | At the next start with a connection the device is ended first, before the Access session is checked. That start never enrolls. |
 | "Sign out" for a device in the device list | That device is ended at once. Its next request is refused. |
 | An admin removes the user, or two accounts are merged | Every device of the removed account ends with it. |
 | An admin changes the user's role, or a trip membership changes | Takes effect on the next request. The device stays. |
@@ -175,6 +177,14 @@ A tab keeps using the Access entrance and the Access session. Two things change 
 | Device entrance | `/api/device/*` | Bypass | The session cookie. Nothing else. |
 
 Both lead to the same routes and the same code. The device entrance reaches only what the app needs: trips and everything under them, admin, the user's own account, and the session addresses. It does not reach the External Evaluation endpoints, invites, account linking, MCP, or the API documentation.
+
+*Amended 2026-11-30 (device swarm, Phase 0, gap 7; decided by the user the same day on the design security review).* "Account linking" above means the link pages a person signs in to (`/api/auth/link*`), and "invites" the invite pages and invite acceptance (`/api/auth/invite/*`). Both stay off the device entrance. Beyond that, **a device can never create an identity or a credential that outlives it.** The device entrance reaches:
+
+- trips and everything under them, except creating an invite and adding or changing a participant's linked account (added 2026-11-30);
+- the user's own account: the profile, Connected apps (listing and revoking), the device list, and reading email addresses;
+- for admins, every Admin page read, revoking grants, and the device list.
+
+These need a fresh Access sign-in, even in the installed app: creating a link token and linking accounts, removing an email or making one primary, creating, changing, removing or merging users, creating or removing service identities and OAuth clients, creating a trip invite, and linking a trip participant to an account. In the installed app, such an action shows "Sign in again to do this" with a "Sign in" button that returns to the same page. Without this, someone holding a stolen or unlocked phone could link their own email to the account or make themselves an admin, and keep that access after the device is signed out. Starting a link ends the device first (5.6).
 
 Each entrance takes exactly one kind of credential. An Access token presented at the device entrance is ignored, and so is a session cookie at the Access entrance. Neither is a fallback for the other.
 
@@ -230,6 +240,8 @@ Neither secret is ever in a response body, a URL, a log line or an audit record.
 | A former user | The user row is checked on every request. Removing the user ends their devices. |
 | The server's copy leaks | Only hashes are stored. A hash cannot be used as a token. |
 | The app's files are public | They contain no data and no secret, and the source is public already. |
+| A device is used to create lasting access (added 2026-11-30) | Linking, email changes, user and credential management, trip invites and linking a participant to an account need a fresh Access sign-in, not a device session (6.1). Accepted: an Owner's device can still change the role of a participant who is already linked to an account, raising access someone already has; it creates no new access. |
+| A device is ended while the feature is off (added 2026-11-30) | Sign-out clears the cookies even then, and every device is signed out before the feature is switched on again. |
 
 Further points:
 
@@ -302,10 +314,11 @@ A marks a criterion that can be covered by an automated test, M one that is chec
 15. (A) The device entrance answers "not found" for evaluation, invite, linking, MCP and documentation paths, and for everything when the feature is off.
 16. (A) Both cookies are `HttpOnly`, `Secure` and `SameSite=Strict`, with the paths in 6.3. Neither secret nor its hash appears in any response body or audit record.
 17. (A) A request to the device entrance or to enrollment without the client header, or with a foreign origin, is refused.
-18. (A) Enrolling and ending a device each produce one audit record with the reason. A change made through a device is recorded with the device channel.
+18. (A) Enrolling and ending a device each produce one audit record with the reason. A change made through a device is recorded with the device channel. *(Amended 2026-11-30: devices removed with their user, by a removal or a merge, are covered by that user's record; a device that idles out unobserved, and the operator's sign-everyone-out statement, write none. TDD 9.)*
 19. (M) Signing out in a browser tab on desktop Chrome ends the installed app's device in that browser.
 20. (M) With device sessions switched off, the installed app works on the Access session, as a tab does.
 21. (M) After a deploy, the installed app runs the new build at its next launch with a connection, without a login.
+22. (A) *(Added 2026-11-30.)* On the device entrance, the actions listed in 6.1 as needing a fresh sign-in are refused, and they work on the Access entrance. (M) In the installed app, such an action leads to the Access login and back to the same page.
 
 ## 11. Changes to the Offline PWA Design
 
@@ -321,6 +334,16 @@ What this feature itself still changes in the offline design, when steps 3 to 5 
 | TDD 10.2: identity at start | Comes from the device entrance first, then from the Access entrance, followed by enrollment. |
 | TDD 6.2: flags | One more: "this app has enrolled". |
 
+*Amended 2026-11-30 (device swarm, Phase 0).* As built after the offline app's reviews, three more rows, specified in `specs/DEVICE_SESSION_TDD.md` 10.2 to 10.4:
+
+| Offline PWA | Change |
+|---|---|
+| TDD 10.1, step 1: a pending sign-out | Ends the device first, then asks the Access entrance only. Never enrolls. |
+| TDD 10.3: the link flow (`endForLink`) | Also ends the device. |
+| TDD 6.2: flags | A second one: "do not try to enroll before this time", set for 24 hours when the operator has switched the feature off or the device's cookies did not stick. |
+
+Enrollment runs at the end of a start that is about to show the app, after the checks that a sign-out did not begin meanwhile, and a sign-out waits for a running enrollment or exchange before it ends the device.
+
 ## 12. To Verify Before Build
 
 1. **Narrowed Access application.** With "Trips" on `<host>/api/*`: the app's files load without a session, `/api/auth/login` shows the Access login and returns with a cookie that later `/api/*` requests carry, and `/cdn-cgi/access/logout` still works on the hostname.
@@ -328,7 +351,9 @@ What this feature itself still changes in the offline design, when steps 3 to 5 
 3. **Cookies in the installed app on iOS.** `HttpOnly`, `SameSite=Strict`, path-scoped cookies set by the API are kept by the installed app across restarts and for longer than 7 days without a visit. Safari's 7-day limit applies to storage written by scripts. This confirms it does not touch these.
 4. **Cookies set by a background request.** On iOS, Android and desktop the cookies set by the reply to the enrollment and exchange requests are stored and sent on the next request.
 5. **Pages and `index.html`.** Cloudflare Pages serves the app's files the same way once they are public, including the service worker file with its headers.
-6. **D1.** A conditional `UPDATE ... RETURNING` behaves atomically, which the exchange relies on.
+6. **D1.** A conditional `UPDATE ... RETURNING` behaves atomically, which the exchange relies on. *Verified on local D1, 2026-11-30 (`specs/DEVICE_SESSION_SPIKE_RESULTS.md` item 1); not run on production D1.*
+
+*Added 2026-11-30 to item 3:* the app's own flag that it has enrolled (script storage, which Safari may delete after 7 days) is also checked. If it is lost while the cookies stay, the app enrolls again and ends the orphaned device first, so the cost is one extra enrollment, not a second active device.
 
 ## 13. Decisions and Open Questions
 
