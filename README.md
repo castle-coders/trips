@@ -195,6 +195,17 @@ Behavior a user with a good connection will notice:
 - A failed read says "No connection". A read that gets no response headers in 5 seconds fails. A server error (`5xx`) on the sign-in check, the trip list, a trip, its participants or its itineraries puts the app in the read-only "Offline" state, with the banner, until a check succeeds (up to 30 seconds).
 - Losing the connection or the session while using the app shows the banner and hides the write controls. Open forms stay open with Save disabled.
 
+### Rollout notes: device sessions
+
+The installed app now stays signed in (see [Device sessions](#device-sessions)). One migration (`0013_device_sessions.sql`, a new table the old code ignores) and one Access application are involved, and nothing changes for anyone until the switch is set. The order: deploy the API, create the "Trips - Device sessions" Bypass application, ship the web app, then set `DEVICE_SESSIONS` and run "Deploy API".
+
+- **First start of an installed app after the switch.** It has an Access session and no device, so it enrolls itself: no prompt, one extra request, and a row appears under "Signed-in devices". From then on it uses `/api/device/*` and exchanges when its session runs out. A new build reaches it at its next launch with a connection, with no login.
+- **A browser tab does not change.** It never enrolls, never calls `/api/device/*` for data, and keeps the Access session and its length. Signing out or signing in as another user in a tab of the same browser also ends the installed app's device there (Android, desktop Chrome).
+- **Revoking an Access session no longer signs out an installed app that has a device.** The app does not use the Access session. End the device from a list, or sign everyone out; for a lost phone do both that and the Zero Trust revoke. A tab is still signed out by the revoke.
+- **Some actions in the installed app need a fresh Access sign-in** and show "Sign in again to do this" (see the list under [Device sessions, for users](#for-users-1)).
+- **A new audit channel**, "Installed app", appears in the Activity history and in Admin's channel filter.
+- **Switched off, the installed app behaves as before.** It falls back to the Access session at its next request.
+
 ## Activity history
 
 Every create, update and delete of trip data is recorded in an append-only history: who made the change, through which channel, when, and the field-level before and after values. Rows in `audit_events` are only ever inserted, never updated or deleted, and they carry no foreign keys, so the history of a trip or user survives deleting that trip or user. Rows that existed before this feature shipped have no history until they are first edited; a backfill of synthetic "created" entries is an open decision in `specs/AUDIT_PRD.md` section 11 and there is no backfill script.
@@ -504,6 +515,69 @@ To roll back, widen the Access application back to `<host>` first, then revert t
 
 For local use see [Development](#development); for tests, [Testing](#testing).
 
+## Device sessions
+
+By default a person stays signed in for as long as the Cloudflare Access session lasts, 24 hours, in every browser. Device sessions give the installed app a longer life. Its device holds a long-lived token that is traded for a new session of standard length (24 hours) whenever the old one has run out, with no login. A browser tab does not get one. The feature is off until the operator switches it on (see [For operators](#for-operators-1)).
+
+### For users
+
+**Staying signed in.** The installed app stays signed in while you use it. It asks for a sign-in again after 30 days without use, or after 180 days at the latest, however often you use it. Opening the app on day 29 starts a new 30 days. Using it without a connection does not count: a phone that is offline for more than 30 days needs one sign-in when it is back. A browser tab is unchanged and keeps the Access session and its length. On an iPhone the installed app signs in separately from Safari, because the two do not share storage; on Android and desktop Chrome a tab and the installed app share their sign-in.
+
+**Signed-in devices.** Account has a section "Signed-in devices" with one row for each installed app that is signed in to your account: its label (for example "iPhone, Safari"), when it signed in, when it was last active, a "This device" mark on the one you are using, and "Sign out". Admins also have "Devices" on the Admin page, with the same list for every user and the user's name and email.
+
+- **"Sign out" on another device's row** ends that device at once. Its next request is refused, and it cannot enroll again with an Access sign-in made before it was ended. It can enroll again after any Access sign-in made later, and Access can make one without asking for a login while its account-wide session is still alive (for example when the app's own Access cookie runs out). So for a phone you do not hold, see "A lost phone" below.
+- **"Sign out" on the "This device" row** is the normal sign-out: the saved trips are removed, the device is ended and the Access session ends too.
+- **Signing out** in the installed app ends the device and removes the saved trips. Signing out in a browser tab of the same browser (Android, desktop Chrome) also ends the installed app's device, because they share cookies. Signing in as a different user in a tab does the same.
+- **A lost phone.** End its device from the list, and also revoke your Access session in Cloudflare Zero Trust (Users, revoke session; an operator does this). Ending the device alone is not enough while your Access session is alive, and revoking the Access session alone does not sign out an installed app that has a device. Operators: keep the Access account-wide session timeout no longer than the application session length, so a lapsed application token cannot be renewed silently long after a device was ended.
+
+**"Sign in again to do this".** A device cannot create access that outlives it. In the installed app these actions need a fresh Access sign-in, and when the Access session has lapsed they show "Sign in again to do this" with a "Sign in" button that brings you back to the same page:
+
+- Account: "Link another email", removing an email address, making an address primary.
+- Trips: creating an invite, and adding or changing a participant so that it is linked to an account. "Copy invite link" on a pending invite reads the invite again, so it needs the sign-in too.
+- Admin: creating, changing, removing and merging users, creating and removing service identities, and creating and removing OAuth clients.
+
+Everything else, including reading these pages, editing trips and ending a device, works on the device's own session. With no connection the "Sign in" button is disabled.
+
+### For operators
+
+**Access applications.** A fourth application is needed (see [Cloudflare Access configuration](#cloudflare-access-configuration)): "Trips - Device sessions", `<host>/api/device/*`, **Bypass**, Everyone. Create it only after the API that guards it is deployed, so the path never points at code that does not. It must win over "Trips" for that path. No zone redirect rule or page rule may match `/api/device/*`. Access matches the path without regard to case, so `/api/Device/...` also bypasses Access; the Worker refuses every variant it does not recognise with `404` and `X-Trips-Device: not-allowed`. If the application is ever deleted and re-created, sign every device out first (below): while it is missing a sign-out gets Access's redirect and ends nothing.
+
+**The switch.** It is the repository secret `DEVICE_SESSIONS`: exactly `on`, or unset. Any other value fails the deploy with a message. The workflow passes it as `--var DEVICE_SESSIONS:on`; unset passes nothing, and the committed default (`""`, off) applies. The workflow runs on a push to `main` that touches `api/`, so after you set or clear the secret, run **Deploy API** by hand from the Actions tab, on `main` (the manual run deploys `main` only). GitHub masks secret values in its logs, so the word "on" may show as `***` wherever it appears.
+
+- **Off:** the device entrance (`/api/device/*`) and enrollment answer `404`. The Worker marks the answer `X-Trips-Device: off`.
+- **Switching off.** Clear the secret and deploy. Installed apps fall back to the Access session at their next request, as a tab does. The device rows stay. A sign-out while it is off cannot end the row, but the switched-off `404` for the sign-out address clears both cookies.
+- **Switching back on.** First sign everyone out, so that no row from before the switch-off comes back:
+
+  ```bash
+  cd api
+  npx wrangler d1 execute trips-db --remote --command "UPDATE device_sessions SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), revoked_reason = 'admin' WHERE revoked_at IS NULL"
+  ```
+
+  Then set the secret and deploy. Each installed app then needs one Access login to enroll again. The statement writes no audit records.
+- **A `5xx` from the device entrance** keeps installed apps that are enrolled "Offline" until it is fixed. The remedy is the switch: clear it and deploy, and they fall back to the Access session.
+
+**The durations** are Worker vars in `wrangler.toml`, committed defaults that the deploy does not override. A value that is missing, not a whole number or out of range is replaced by the default.
+
+| Variable | Default | Range | Meaning |
+|---|---|---|---|
+| `DEVICE_SESSION_TTL_HOURS` | `24` | 1 to 168 | Life of a session, from the exchange |
+| `DEVICE_IDLE_DAYS` | `30` | 1 to 365 | Days after the last activity before a device expires. Activity is written at most once an hour |
+| `DEVICE_MAX_AGE_DAYS` | `180` | 0 to 3650 | Days after enrollment before a device expires, however active. `0` turns the limit off |
+
+The switch `DEVICE_SESSIONS` is listed under [Environment variables](#environment-variables). A user has at most 20 active devices: the 21st enrollment ends the one idle longest.
+
+**Ending a person's device.**
+
+- By the person: Account, "Signed-in devices", "Sign out" on the row, or Sign out in the app itself.
+- By an admin: Admin, "Devices", "Sign out" on the row.
+- By removing the user, or merging two accounts: their devices end with the account.
+- All devices at once: the statement above.
+- Ending the person's Access session in Cloudflare Zero Trust no longer signs out an installed app that has a device. For a lost phone do both: end the device and revoke the Access session.
+
+**Audit.** Devices write to the Activity history. Enrolling and ending a device are recorded with the reason, for example "signed in the installed app on iPhone, Safari", "signed out device iPhone, Safari from the device list", "signed out device iPhone, Safari as an admin", or "was signed out: unused for too long". A change to trip data made through an installed app carries the new channel "Installed app" (`device_session`) and the device id. Admin's Activity filter lists the channel and the entity type "Device". Devices removed with their user, devices that idle out unobserved and the sign-everyone-out statement write no record.
+
+**Rate limits.** Two bindings, listed with the others under [Environment variables](#environment-variables). Sign-out is never limited.
+
 ## Authentication & Access Control
 
 Authentication is handled by Cloudflare Access with an External Evaluation rule that restricts access to known users only. New users can only be created through invite acceptance or account linking.
@@ -516,13 +590,16 @@ Authentication is handled by Cloudflare Access with an External Evaluation rule 
 
 ### Cloudflare Access configuration
 
-Three CF Access applications are required:
+Four CF Access applications are required, plus the Stage 2 one below:
 
 | Application | Path(s) | Policy | Purpose |
 |---|---|---|---|
 | Trips - Eval | `trips.your-domain.com/api/eval/*` | **Bypass** | Allows CF Access to call the eval endpoints without triggering another eval |
 | Trips - Invites & Linking | `trips.your-domain.com/api/auth/invite/*`, `trips.your-domain.com/api/auth/link*`, optionally `trips.your-domain.com/invite/*` | **Allow — Everyone** | Lets unknown users authenticate to accept invites or link accounts. With `/invite/*` included, an invitee signs in before the invite page loads; without it, the page sends them to `/api/auth/invite/<token>` to sign in. |
+| Trips - Device sessions | `trips.your-domain.com/api/device/*` | **Bypass** — Everyone | Lets the installed app reach the device entrance, where the Worker authenticates every request itself (see [Device sessions](#device-sessions)). Create it only after the API that guards it is deployed. The path is matched without regard to case; the Worker refuses any variant it does not recognise |
 | Trips | `trips.your-domain.com/api/*` | **Allow — External Evaluation** | Blocks unknown users at the CF Access layer. The app's own files are outside it (see [Offline app, for operators](#for-operators)) |
+
+The "Trips - Device sessions" application must win over "Trips" for `/api/device/*` (the more specific path does), and no zone redirect rule may match that path.
 
 The External Evaluation rule on the "Trips" application should be configured with:
 
@@ -533,7 +610,7 @@ The "Trips" application covers `/api/*` only. The web app's files (`/`, `/assets
 
 For the [MCP server](#mcp-server), the "Trips" application also needs a **Service Auth** policy that includes the MCP client's service token, next to the External Evaluation policy. `/api/mcp` must not match the Eval or Invites & Linking applications. With the paths above, it doesn't.
 
-Stage 2 adds a fourth application of a different kind: an **Access for SaaS (OIDC)** application that the Worker uses as its sign-in provider. It carries the same External Evaluation rule as "Trips", so unknown users are blocked at Access as well as in the Worker's callback. The MCP hostname itself must **not** be covered by any self-hosted Access application, because the Worker's OAuth layer is the gate there. See [MCP hostname (Stage 2)](#mcp-hostname-stage-2).
+Stage 2 adds a further application of a different kind: an **Access for SaaS (OIDC)** application that the Worker uses as its sign-in provider. It carries the same External Evaluation rule as "Trips", so unknown users are blocked at Access as well as in the Worker's callback. The MCP hostname itself must **not** be covered by any self-hosted Access application, because the Worker's OAuth layer is the gate there. See [MCP hostname (Stage 2)](#mcp-hostname-stage-2).
 
 The `jwtOnlyMiddleware` accepts JWTs from both the main application and the invite/link application (configured via `CF_ACCESS_AUDIENCE` and `CF_ACCESS_INVITE_AUDIENCE`).
 
@@ -604,8 +681,12 @@ Configured in `wrangler.toml` under `[vars]`. `CF_ACCESS_TEAM_DOMAIN` ships as a
 | `ACCESS_TOKEN_URL` | Stage 2. Token endpoint of the Access for SaaS OIDC application |
 | `ACCESS_JWKS_URL` | Stage 2. JWKS endpoint of the Access for SaaS OIDC application |
 | `ACCESS_ISSUER` | Stage 2. Expected `iss` of the Access for SaaS ID token |
+| `DEVICE_SESSIONS` | Device sessions switch. `on` enables it; empty (the committed default) leaves it off. Passed at deploy time from the secret of the same name, never committed as `on` |
+| `DEVICE_SESSION_TTL_HOURS` | Session length in hours (default `24`, 1 to 168) |
+| `DEVICE_IDLE_DAYS` | Days without activity before a device expires (default `30`, 1 to 365) |
+| `DEVICE_MAX_AGE_DAYS` | Days after enrollment before a device expires (default `180`, 0 to 3650; `0` turns the limit off) |
 
-The Stage 2 vars are committed as empty strings. The deploy workflow overrides them with `wrangler deploy --var NAME:value` from GitHub secrets of the same name.
+The Stage 2 vars are committed as empty strings. The deploy workflow overrides them with `wrangler deploy --var NAME:value` from GitHub secrets of the same name. `DEVICE_SESSIONS` is committed as an empty string and overridden the same way, only when the secret is set. The three durations are committed defaults.
 
 Secrets (set via `wrangler secret put`):
 
@@ -624,6 +705,8 @@ Bindings (declared in `wrangler.toml`):
 | `MCP_RATE_LIMITER` | Rate limit (namespace `1002`) | 120 requests per 60 s per user on `/api/mcp` and the Stage 2 `/mcp` |
 | `OAUTH_KV` | KV namespace | OAuth provider storage: clients, grants, hashed tokens, consent and sign-in state. The namespace id is injected at deploy time |
 | `OAUTH_RATE_LIMITER` | Rate limit (namespace `1003`) | 30 requests per 60 s per IP on `/authorize`, `/callback`, `/oauth/token` and `/oauth/register` on the MCP hostname |
+| `SESSION_RATE_LIMITER` | Rate limit (namespace `1004`) | 30 requests per 60 s per IP on the exchange (`/api/device/session/exchange`) and on enrollment (`/api/auth/device`). Never on sign-out |
+| `DEVICE_AUTH_RATE_LIMITER` | Rate limit (namespace `1005`) | 60 refused requests per 60 s per IP on the device entrance. A request with a valid session never counts; past the limit a refused request answers `429` |
 
 `wrangler.toml` also sets the compatibility flag `global_fetch_strictly_public`. The OAuth library needs it to accept clients identified by a metadata document URL. With it, every outbound `fetch()` from the Worker goes to the public Internet, even for hostnames on the Worker's own zone.
 
@@ -637,7 +720,7 @@ Local only (set in `api/.dev.vars`, never in production):
 
 Deployment is automated via GitHub Actions on push to `main`:
 
-- **API** (`.github/workflows/deploy-api.yml`) — triggers on changes to `api/`, deploys to Cloudflare Workers
+- **API** (`.github/workflows/deploy-api.yml`) — triggers on changes to `api/`, deploys to Cloudflare Workers. It can also be run by hand (Actions tab, "Deploy API", on `main`), which is how the `DEVICE_SESSIONS` switch is applied
 - **Web** (`.github/workflows/deploy-web.yml`) — triggers on changes to `web/`, deploys to Cloudflare Pages
 
 GitHub Actions secrets required:
@@ -656,6 +739,7 @@ GitHub Actions secrets required:
 | `MCP_HOST` | MCP Stage 2. Bare `<mcp-host>`. When set, the workflow attaches it as a Workers Custom Domain and passes it as a var. Leave unset to keep Stage 2 off |
 | `MCP_PUBLIC_URL` | MCP Stage 2. Passed as a var |
 | `ACCESS_AUTHORIZATION_URL`, `ACCESS_TOKEN_URL`, `ACCESS_JWKS_URL`, `ACCESS_ISSUER` | MCP Stage 2. Passed as vars |
+| `DEVICE_SESSIONS` | Device sessions switch: empty or unset (off), or exactly `on`. Passed as a var only when set. See [Device sessions](#device-sessions) |
 
 Stage 2 is all or nothing: when `MCP_HOST` is set, the workflow fails unless `MCP_PUBLIC_URL` and the four `ACCESS_*` secrets are set too. `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET` are Worker secrets, not GitHub secrets (see [Worker secrets](#worker-secrets)).
 
@@ -671,6 +755,7 @@ The workflow's first step after `npm ci`, **Validate Deploy Secrets**, checks th
 | `MCP_HOST` | Bare hostname: after lowercasing, only `a-z`, `0-9`, `.` and `-` |
 | `MCP_PUBLIC_URL` | Exactly `https://<MCP_HOST in lowercase>/mcp`. Must be empty when `MCP_HOST` is empty |
 | `ACCESS_AUTHORIZATION_URL`, `ACCESS_TOKEN_URL`, `ACCESS_JWKS_URL`, `ACCESS_ISSUER` | When set, start with `https://` and contain no whitespace, quotes or backslashes |
+| `DEVICE_SESSIONS` | Empty, unset or exactly `on`. Anything else fails the deploy |
 
 `MCP_HOST` is lowercased for both the route and the `MCP_HOST` var, so the secret may be in any case. Migrations run through `cloudflare/wrangler-action`. The deploy itself runs `npx wrangler deploy` directly, with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment and each value passed as a quoted `--var`.
 

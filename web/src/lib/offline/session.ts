@@ -234,15 +234,15 @@ export async function startSession(deps: SessionDeps): Promise<SessionStart> {
     let probe = deps.getMe;
     if (device) {
       probe = device.getAccessMe;
-      let answered = true;
       try {
         await device.deviceIdle();
         await device.endDevice();
       } catch {
-        answered = false;
+        // H6: nothing answered the device call (a path that drops only /api/device/*, say).
+        // device_end_pending is set by endDevice. The Access entrance is still asked below: only
+        // an unreachable answer there keeps the user signed out with the flag.
       }
       if (epoch !== epochAtEntry) return { kind: "signed_out" };
-      if (!answered) return { kind: "signed_out" };
     }
     try {
       await probe();
@@ -358,15 +358,17 @@ export async function endSession(deps: SessionDeps): Promise<"logout_redirect" |
   if (getConnectionState() === "offline") return "signed_out";
   const device = deps.device;
   if (device) {
-    // E4: a running enrollment or exchange finishes first. E5: nothing answered, the flag stays.
-    // E6: any answer, ended or not, proves a connection.
+    // E4: a running enrollment or exchange finishes first. E6: any answer, ended or not, proves a
+    // connection. E5 (H6): nothing answered the device call, so the connectivity check below decides:
+    // unreachable gives signed_out with the flag, anything else the logout redirect.
+    let answered = true;
     try {
       await device.deviceIdle();
       await device.endDevice();
     } catch {
-      return "signed_out";
+      answered = false;
     }
-    return "logout_redirect";
+    if (answered) return "logout_redirect";
   }
   try {
     await deps.getMe();

@@ -689,7 +689,7 @@ describe("logging and query failures (F12)", () => {
     ],
     [
       "enroll",
-      (db) => enrollDevice(db, { id: "u", email: "a@example.test", name: "A", role: "viewer", channel: "web", clientId: null, clientName: null, requestId: null }, null, cfg, now),
+      (db) => enrollDevice(db, { id: "u", email: "a@example.test", name: "A", role: "viewer", channel: "web", clientId: null, clientName: null, requestId: null }, null, cfg, now, "2099-01-01T00:00:00.000Z"),
       "batch",
     ],
   ];
@@ -832,5 +832,229 @@ describe("unknown users and merges (criterion 4, FDD 5.6)", () => {
     expect((await d.exchange({ keepJar: true })).status).toBe(401);
     // The user kept is untouched.
     expect((await kept.me()).status).toBe(200);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Phase 3 review fixes (specs/DEVICE_SESSION_TDD.md 10.4b)
+// ---------------------------------------------------------------------------------------------
+
+describe("the device entrance never returns an invite token (H1)", () => {
+  it("every row of GET /api/device/trips/{id}/invites has token === \"\"; the Access entrance gives the real token", async () => {
+    const ed = await seedUser(`ed-${crypto.randomUUID().slice(0, 8)}@example.test`, "editor", { name: "Ed Test" });
+    const { trip } = await seedTrip(alice.id);
+    await addParticipant(trip.id, ed.id, "Editor");
+    const tokens: string[] = [];
+    for (const name of ["Test Guest One", "Test Guest Two"]) {
+      const made = await send(`/api/trips/${trip.id}/invites`, { method: "POST", as: alice.email, body: { name } });
+      expect(made.status).toBe(201);
+      const body = (await made.json()) as { token: string };
+      expect(body.token.length).toBeGreaterThan(10);
+      tokens.push(body.token);
+    }
+
+    const d = await enrolledDevice(ed.email);
+    const res = await d.get(`/api/device/trips/${trip.id}/invites`);
+    expect(res.status).toBe(200);
+    const rows = (await res.json()) as Array<{ id: string; token: string; name: string | null; status: string }>;
+    expect(rows).toHaveLength(2);
+    for (const r of rows) {
+      expect(r.token).toBe("");
+      expect(r.status).toBe("pending"); // the rest of the row is intact
+    }
+    expect(rows.map((r) => r.name).sort()).toEqual(["Test Guest One", "Test Guest Two"]);
+    const raw = JSON.stringify(rows);
+    for (const t of tokens) expect(raw).not.toContain(t);
+
+    const access = await send(`/api/trips/${trip.id}/invites`, { as: ed.email });
+    expect(access.status).toBe(200);
+    const accessRows = (await access.json()) as Array<{ token: string }>;
+    expect(accessRows.map((r) => r.token).sort()).toEqual([...tokens].sort());
+  });
+
+  it("create and delete stay unreachable for an invite write by a device: POST is the guard's 404, and no invite is made", async () => {
+    const { trip } = await seedTrip(alice.id);
+    const d = await enrolledDevice(alice.email);
+    const res = await d.post(`/api/device/trips/${trip.id}/invites`, { name: "Test Guest" });
+    expect(res.status).toBe(404);
+    const list = await send(`/api/trips/${trip.id}/invites`, { as: alice.email });
+    expect(await list.json()).toEqual([]);
+  });
+});
+
+describe("a device ended from a list stays ended until a newer Access login (H2)", () => {
+  const TEAM = "fake-team-h2.access.example.test";
+  const AUD = "fake-access-audience-tag-device-h2-0000";
+  const CERTS = `https://${TEAM}/cdn-cgi/access/certs`;
+  const COMMON = "fake-device-h2-token-id.access";
+  const keys = generateKeyPair("RS256");
+  const accessEnv = { CF_ACCESS_TEAM_DOMAIN: TEAM, CF_ACCESS_AUDIENCE: AUD, DEV_MODE: "" };
+
+  beforeEach(async () => {
+    const { publicKey } = await keys;
+    const jwk = { ...(await exportJWK(publicKey)), kid: "fake-device-h2-kid", alg: "RS256", use: "sig" };
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === CERTS) return Response.json({ keys: [jwk] });
+      return real(input, init);
+    });
+  });
+
+  /** An Access JWT. `iat` is in epoch seconds, or null for a token without one. */
+  async function jwt(claims: Record<string, unknown>, iat: number | null): Promise<string> {
+    const { privateKey } = await keys;
+    const now = Math.floor(Date.now() / 1000);
+    const t = new SignJWT(claims)
+      .setProtectedHeader({ alg: "RS256", kid: "fake-device-h2-kid" })
+      .setIssuer(`https://${TEAM}`)
+      .setAudience(AUD)
+      .setExpirationTime(now + 3600);
+    if (iat !== null) t.setIssuedAt(iat);
+    return t.sign(privateKey);
+  }
+  const userJwt = (email: string, iat: number | null) => jwt({ sub: `sub-${email}`, email }, iat);
+
+  const enrollWith = (token: string) =>
+    send("/api/auth/device", { method: "POST", client: true, origin: TEST_ORIGIN, headers: { "Cf-Access-Jwt-Assertion": token }, env: accessEnv });
+
+  /** A whole second well in the past, used as the revocation time so the JWT's second-granular `iat` can equal it. */
+  const REVOKED_SEC = Math.floor(Date.now() / 1000) - 1000;
+  const REVOKED_AT = new Date(REVOKED_SEC * 1000).toISOString();
+
+  async function revokedDevice(owner: SeededUser, how: "user" | "admin") {
+    const d = await enrolledDevice(owner.email);
+    const res =
+      how === "user"
+        ? await send(`/api/auth/me/devices/${d.id}`, { method: "DELETE", as: owner.email })
+        : await send(`/api/admin/devices/${d.id}`, { method: "DELETE", as: admin.email });
+    expect(res.status).toBe(204);
+    expect((await deviceRow(d.id)).revokedReason).toBe(how);
+    await updateDeviceRow(d.id, { revokedAt: REVOKED_AT });
+    return d;
+  }
+
+  async function expectRefused(res: Response, owner: SeededUser, rowsBefore: number, auditBefore: number) {
+    expect(res.status).toBe(403);
+    expect(res.headers.get("X-Trips-Device")).toBe("login-required");
+    expect(await res.json()).toEqual({ error: "Sign in again" });
+    expect(setCookieLines(res)).toEqual([]);
+    expect(await deviceRowsOf(owner.id)).toHaveLength(rowsBefore);
+    expect(await auditRows()).toHaveLength(auditBefore);
+  }
+
+  for (const how of ["user", "admin"] as const) {
+    it(`after a revoke with reason ${how}: iat before revoked_at is refused, iat equal is refused, a newer iat enrolls`, async () => {
+      await revokedDevice(alice, how);
+      const rows = (await deviceRowsOf(alice.id)).length;
+      const audit = (await auditRows()).length;
+
+      await expectRefused(await enrollWith(await userJwt(alice.email, REVOKED_SEC - 60)), alice, rows, audit);
+      await expectRefused(await enrollWith(await userJwt(alice.email, REVOKED_SEC)), alice, rows, audit);
+
+      const ok = await enrollWith(await userJwt(alice.email, REVOKED_SEC + 1));
+      expect(ok.status).toBe(201);
+      expect(setCookies(ok).map((c) => c.name).sort()).toEqual([DEVICE_COOKIE, SESSION_COOKIE].sort());
+      expect(await deviceRowsOf(alice.id)).toHaveLength(rows + 1);
+    });
+  }
+
+  for (const reason of ["signed_out", "idle", "limit", "reuse_detected", "max_age"] as const) {
+    it(`a row ended with reason ${reason} never refuses, even revoked after the iat`, async () => {
+      const d = await enrolledDevice(alice.email);
+      await updateDeviceRow(d.id, { revokedAt: new Date((REVOKED_SEC + 500) * 1000).toISOString(), revokedReason: reason });
+      const res = await enrollWith(await userJwt(alice.email, REVOKED_SEC));
+      expect(res.status).toBe(201);
+    });
+  }
+
+  it("another user's revoked row never refuses", async () => {
+    await revokedDevice(admin, "user");
+    const bob = await seedUser(`bob-${crypto.randomUUID().slice(0, 8)}@example.test`, "viewer", { name: "Bob Test" });
+    await revokedDevice(bob, "admin");
+    const res = await enrollWith(await userJwt(alice.email, REVOKED_SEC - 60));
+    expect(res.status).toBe(201);
+  });
+
+  it("a verified token with no iat is refused with the marker, and nothing is written", async () => {
+    const rows = (await deviceRowsOf(alice.id)).length;
+    const audit = (await auditRows()).length;
+    await expectRefused(await enrollWith(await userJwt(alice.email, null)), alice, rows, audit);
+  });
+
+  it("a service token's 403 has no login-required marker", async () => {
+    await testDb().insert(serviceIdentities).values({
+      id: crypto.randomUUID(),
+      cfAccessSubject: COMMON,
+      commonName: COMMON,
+      userId: alice.id,
+      createdAt: new Date().toISOString(),
+    });
+    const res = await enrollWith(await jwt({ sub: "", common_name: COMMON, type: "app" }, Math.floor(Date.now() / 1000) - 10));
+    expect(res.status).toBe(403);
+    expect(res.headers.get("X-Trips-Device")).toBeNull();
+    expect(await res.text()).not.toContain("Sign in again");
+    expect(await deviceRowsOf(alice.id)).toHaveLength(0);
+  });
+
+  it("the dev header enrolls after a revoke (no token, the request time)", async () => {
+    await revokedDevice(alice, "user"); // revoked_at is a whole second 1000 s ago; the dev header's time is now
+    const res = await new DeviceClient(alice.email).enroll();
+    expect(res.status).toBe(201);
+  });
+});
+
+describe("sign-out reads at most 200 values per cookie name (H3)", () => {
+  const manyCookies = (name: string, real: string, position: number) => {
+    const values = Array.from({ length: 205 }, () => freshToken());
+    values[position - 1] = real;
+    return values.map((v) => `${name}=${v}`).join("; ");
+  };
+
+  it("the real device token at position 201: still 204 with both cookies cleared, and the row is not ended", async () => {
+    const d = await enrolledDevice(alice.email);
+    const res = await send("/api/device/session/logout", {
+      method: "POST",
+      client: true,
+      origin: TEST_ORIGIN,
+      cookie: manyCookies(DEVICE_COOKIE, d.deviceToken()!, 201),
+    });
+    expect(res.status).toBe(204);
+    expectBothCleared(res);
+    expect((await deviceRow(d.id)).revokedAt).toBeNull();
+  });
+
+  it("the real session token at position 201 is ignored too", async () => {
+    const d = await enrolledDevice(alice.email);
+    const res = await send("/api/device/session/logout", {
+      method: "POST",
+      client: true,
+      origin: TEST_ORIGIN,
+      cookie: manyCookies(SESSION_COOKIE, d.session()!, 201),
+    });
+    expect(res.status).toBe(204);
+    expect((await deviceRow(d.id)).revokedAt).toBeNull();
+  });
+
+  it("the real token within the first 200 ends the row (position 200), cookies cleared", async () => {
+    const d = await enrolledDevice(alice.email);
+    const res = await send("/api/device/session/logout", {
+      method: "POST",
+      client: true,
+      origin: TEST_ORIGIN,
+      cookie: manyCookies(DEVICE_COOKIE, d.deviceToken()!, 200),
+    });
+    expect(res.status).toBe(204);
+    expectBothCleared(res);
+    expect((await deviceRow(d.id)).revokedReason).toBe("signed_out");
+  });
+});
+
+describe("GET /api/auth/device does not enroll (security review L1)", () => {
+  it("answers 404 or 405 and creates no row, with the dev header and with both cookies", async () => {
+    const res = await send("/api/auth/device", { method: "GET", as: alice.email, client: true, origin: TEST_ORIGIN });
+    expect([404, 405]).toContain(res.status);
+    expect(setCookieLines(res)).toEqual([]);
+    expect(await deviceRowsOf(alice.id)).toHaveLength(0);
   });
 });

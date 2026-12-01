@@ -1200,13 +1200,68 @@ describe("device session: step 0.5", () => {
 describe("device session: step 1 (pending sign-out)", () => {
   beforeEach(() => localStorage.setItem(PENDING, "1"));
 
-  it("1.1 endDevice rejects: signed_out, flag kept, getAccessMe never called", async () => {
-    const { d } = devStubs({ endDevice: vi.fn(() => Promise.reject(new Error("net"))) });
+  // H6 (TDD 10.4b): a rejection no longer ends the start. The real endDevice sets device_end_pending before it
+  // rejects; the stub does the same.
+  const rejecting = () =>
+    vi.fn(async () => {
+      localStorage.setItem(DEV_PENDING, "1");
+      throw new Error("net");
+    });
+
+  it("1.1 endDevice rejects, then getAccessMe unreachable: signed_out, sign-out flag and device_end_pending kept", async () => {
+    const { d } = devStubs({ endDevice: rejecting(), getAccessMe: vi.fn(() => Promise.reject(apiError("network"))) });
     const getMe = vi.fn(ok());
     expect(await startSession(dd(true, getMe, d))).toEqual({ kind: "signed_out" });
+    expect(d.getAccessMe).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(PENDING)).not.toBeNull();
-    expect(d.getAccessMe).not.toHaveBeenCalled();
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
     expect(getMe).not.toHaveBeenCalled();
+  });
+
+  it("1.1 endDevice rejects, then getAccessMe redirect: sign-out flag cleared, device_end_pending kept, signed_out", async () => {
+    const { d } = devStubs({ endDevice: rejecting(), getAccessMe: vi.fn(() => Promise.reject(apiError("access_redirect"))) });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).toBeNull();
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+  });
+
+  it("1.1 then 1.5: endDevice rejects, getAccessMe answers 200: logout_redirect with the time recorded", async () => {
+    const { d } = devStubs({ endDevice: rejecting() });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "logout_redirect" });
+    expect(localStorage.getItem(PENDING)).toBe(NOW.toISOString());
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+  });
+
+  it("1.1 then 1.4: endDevice rejects, getAccessMe answers 200 within SIGNOUT_RETRY_MS: signed_out, no new record", async () => {
+    const recorded = new Date(NOW.getTime() - SIGNOUT_RETRY_MS + 1000).toISOString();
+    localStorage.setItem(PENDING, recorded);
+    const { d } = devStubs({ endDevice: rejecting() });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).toBe(recorded);
+  });
+
+  it("H6: a rejection then a redirect leaves device_end_pending set, and step 0.5 retries it at the next start", async () => {
+    let first = true;
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => {
+        if (first) {
+          first = false;
+          localStorage.setItem(DEV_PENDING, "1");
+          throw new Error("net");
+        }
+        localStorage.removeItem(DEV_PENDING);
+        return { ended: true };
+      }),
+      getAccessMe: vi.fn(() => Promise.reject(apiError("access_redirect"))),
+    });
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "signed_out" });
+    expect(localStorage.getItem(PENDING)).toBeNull();
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+    expect(d.endDevice).toHaveBeenCalledTimes(1);
+    // The next start: no sign-out pending, so step 0.5 sends the call again and the key is gone.
+    expect(await startSession(dd(true, ok(), d))).toEqual({ kind: "live", user: ME_A });
+    expect(d.endDevice).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(DEV_PENDING)).toBeNull();
   });
 
   it.each([[true], [false]])("1.2 answered ended:%s then getAccessMe unreachable: signed_out, flag kept", async (ended) => {
@@ -1585,15 +1640,42 @@ describe("device session: endSession", () => {
     expect(calls).toEqual(["deviceIdle", "endDevice"]);
   });
 
-  it("E5: a rejection gives signed_out with the flag set", async () => {
-    const { d } = devStubs({ endDevice: vi.fn(() => Promise.reject(new Error("net"))) });
-    expect(await endSession(dd(true, ok(), d))).toBe("signed_out");
+  it("E5 (H6): a rejection then an unreachable getMe gives signed_out with the flags set", async () => {
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => {
+        localStorage.setItem(DEV_PENDING, "1");
+        throw new Error("net");
+      }),
+    });
+    const getMe = vi.fn(fails(apiError("network")));
+    expect(await endSession(dd(true, getMe, d))).toBe("signed_out");
+    expect(getMe).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(PENDING)).not.toBeNull();
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
+  });
+
+  it.each([
+    ["answers 200", ok()],
+    ["is an Access redirect", fails(apiError("access_redirect"))],
+    ["answers 503", fails(apiError("http"))],
+  ])("E5 (H6): a rejection then a reachable getMe (%s) gives logout_redirect, device_end_pending left set", async (_n, impl) => {
+    const { d } = devStubs({
+      endDevice: vi.fn(async () => {
+        localStorage.setItem(DEV_PENDING, "1");
+        throw new Error("net");
+      }),
+    });
+    const getMe = vi.fn(impl);
+    expect(await endSession(dd(true, getMe, d))).toBe("logout_redirect");
+    expect(getMe).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(DEV_PENDING)).not.toBeNull();
   });
 
   it.each([[true], [false]])("E6: ended:%s gives logout_redirect", async (ended) => {
     const { d } = devStubs({ endDevice: vi.fn(async () => ({ ended })) });
-    expect(await endSession(dd(true, ok(), d))).toBe("logout_redirect");
+    const getMe = vi.fn(ok());
+    expect(await endSession(dd(true, getMe, d))).toBe("logout_redirect");
+    expect(getMe).not.toHaveBeenCalled(); // H6: getMe runs only after a rejection
   });
 
   it.each([[true], [false]])("getMe is never called with device present (installed=%s); both call endDevice", async (installed) => {

@@ -316,6 +316,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [fetchMe]);
 
   const stepUpSignIn = useCallback(() => {
+    // H4: the sign-in address is not served offline. Do not mark an attempt or navigate.
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     // Every navigation to a login sets the window's mark, or a back-out of this one would be
     // followed by an automatic trip (specs/PWA_TDD.md 10.4).
     markLoginAttemptNow();

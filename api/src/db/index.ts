@@ -102,6 +102,8 @@ export type Env = {
   Variables: {
     user: Actor;
     cfIdentity: CfIdentity;
+    /** ISO time the verified Access token was issued (`iat`); the dev header sets the request time. */
+    accessIssuedAt?: string;
   };
 };
 

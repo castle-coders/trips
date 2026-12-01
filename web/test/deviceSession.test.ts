@@ -26,6 +26,7 @@ import {
   stubFetch,
   type FreshDevice,
   type FreshDeviceOptions,
+  MemoryStorage,
   type RouteAnswer,
 } from "./helpers";
 
@@ -715,6 +716,42 @@ describe.each(MODES)("enroll, %s", (_name, locks) => {
     expect(f.flags.isDeviceEnrolled()).toBe(false);
     expect(f.flags.getDeviceEnrollAfter()).toBeNull();
     expect(f.flags.isDeviceEndPending()).toBe(false);
+  });
+
+  // H2 (TDD 10.4b): a device ended from a list stays ended until a newer Access login. The 403 carries
+  // X-Trips-Device: login-required and is treated as any 403: no flag, no back-off, no end.
+  it("enroll 403 with login-required (H2): no flag, no back-off, no end; the next start sends the POST again", async () => {
+    const f = await fx(
+      { locks },
+      withRoutes({ [ENROLL]: [markedResponse(403, "login-required", { error: "Sign in again" }), jsonResponse({ id: "device-1" }, 201)] }),
+    );
+    await expect(f.device.enroll(stale(), USER)).resolves.toBeUndefined();
+    expect(sentTo(f.fetchMock)).toEqual([LOGOUT, ENROLL]);
+    expect(f.flags.isDeviceEnrolled()).toBe(false);
+    expect(f.flags.getDeviceEnrollAfter()).toBeNull();
+    expect(f.flags.isDeviceEndPending()).toBe(false);
+    // The next start (after a real login): nothing blocks it.
+    await f.device.enroll(stale(), USER);
+    expect(sentTo(f.fetchMock)).toEqual([LOGOUT, ENROLL, LOGOUT, ENROLL, CONFIRM]);
+    expect(f.flags.isDeviceEnrolled()).toBe(true);
+  });
+
+  // H7 (TDD 10.4b): blocked storage must not enroll at every start.
+  it("blocked storage (device_enrolled does not read back): one POST, the orphan end and one quiet end; a second enroll sends nothing", async () => {
+    const f = await fx({ locks }, ok());
+    class BlockedFlag extends MemoryStorage {
+      setItem(key: string, value: string): void {
+        if (key === "device_enrolled") return;
+        super.setItem(key, value);
+      }
+    }
+    vi.stubGlobal("localStorage", new BlockedFlag());
+    await f.device.enroll(stale(), USER);
+    expect(sentTo(f.fetchMock)).toEqual([LOGOUT, ENROLL, CONFIRM, LOGOUT]);
+    expect(f.flags.isDeviceEnrolled()).toBe(false);
+    f.fetchMock.mockClear();
+    await f.device.enroll(stale(), USER);
+    expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
   it.runIf(locks)("a lock not granted within LOCK_WAIT_MS: does nothing this start, and still resolves", async () => {

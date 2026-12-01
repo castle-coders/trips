@@ -1047,6 +1047,8 @@ describe("isUnreachable, isAccessRedirect, isConnectionChange", () => {
 
 const QUIET_READS: Array<{ name: string; call: (api: FreshApi["api"]) => Promise<unknown> }> = [
   { name: "invitesApi.list", call: (api) => api.invitesApi.list("trip-1") },
+  { name: "account.listDevices", call: (api) => api.account.listDevices() },
+  { name: "admin.listDevices", call: (api) => api.admin.listDevices() },
   { name: "usersApi.list", call: (api) => api.usersApi.list() },
   { name: "account.listGrants", call: (api) => api.account.listGrants() },
   { name: "audit.trip", call: (api) => api.audit.trip("trip-1") },
@@ -1059,6 +1061,21 @@ const CORE_READS: Array<{ name: string; call: (api: FreshApi["api"]) => Promise<
   { name: "participants.list", call: (api) => api.participants.list("trip-1") },
   { name: "itineraries.list", call: (api) => api.itineraries.list("trip-1") },
 ];
+
+describe("invitesApi.listStepUp is a quiet step-up read (Phase 3 re-review R3)", () => {
+  it("network failure and 503 leave the state live; an Access redirect reports nothing either (step-up)", async () => {
+    const { api, connection, listener } = await startIn("live");
+    stubFetch(fetchRejecting());
+    expect(await rejection(api.invitesApi.listStepUp("trip-1"))).toMatchObject({ kind: "network" });
+    stubFetch(fetchResolving(jsonResponse({ error: "x" }, 503)));
+    expect(await rejection(api.invitesApi.listStepUp("trip-1"))).toMatchObject({ kind: "http", status: 503 });
+    stubFetch(fetchResolving(opaqueRedirect()));
+    const e = await rejection(api.invitesApi.listStepUp("trip-1"));
+    expect(api.isStepUpNeeded(e)).toBe(true);
+    expect(connection.getConnectionState()).toBe("live");
+    expect(listener).not.toHaveBeenCalled();
+  });
+});
 
 describe("quiet reads (non-core) do not report unreachable", () => {
   describe.each(QUIET_READS)("$name", ({ call }) => {
@@ -2149,6 +2166,8 @@ const WEB_CLIENT_PATHS: ReadonlyArray<{ method: string; path: string; kind: Clie
   { method: "PUT", path: "/auth/me/emails/{id}/primary", kind: "stepup" },
   { method: "GET", path: "/auth/me/grants", kind: "device" },
   { method: "DELETE", path: "/auth/me/grants/{id}", kind: "device" },
+  { method: "GET", path: "/auth/me/devices", kind: "device" },
+  { method: "DELETE", path: "/auth/me/devices/{id}", kind: "device" },
   { method: "GET", path: "/auth/users", kind: "device" },
   { method: "GET", path: "/auth/invite/{token}", kind: "access" },
   { method: "POST", path: "/auth/invite/{token}/accept", kind: "access" },
@@ -2162,6 +2181,8 @@ const WEB_CLIENT_PATHS: ReadonlyArray<{ method: string; path: string; kind: Clie
   { method: "DELETE", path: "/admin/service-identities/{id}", kind: "stepup" },
   { method: "GET", path: "/admin/grants", kind: "device" },
   { method: "DELETE", path: "/admin/grants/{id}/{id}", kind: "device" },
+  { method: "GET", path: "/admin/devices", kind: "device" },
+  { method: "DELETE", path: "/admin/devices/{id}", kind: "device" },
   { method: "GET", path: "/admin/oauth-clients", kind: "device" },
   { method: "POST", path: "/admin/oauth-clients", kind: "stepup" },
   { method: "DELETE", path: "/admin/oauth-clients/{id}", kind: "stepup" },
@@ -2202,6 +2223,9 @@ const WRAPPERS: WrapperCase[] = [
   { name: "audit.trip", method: "GET", path: "/trips/{id}/audit", call: (a) => a.audit.trip(A) },
   { name: "audit.entity", method: "GET", path: "/trips/{id}/audit/{type}/{id}", call: (a) => a.audit.entity(A, B, C) },
   { name: "invitesApi.list", method: "GET", path: "/trips/{id}/invites", call: (a) => a.invitesApi.list(A) },
+  // H1: the same route as `invitesApi.list` but sent to the Access entrance with the step-up rule. The path list is keyed by
+  // method and path, so it has no second entry for this wrapper: `kind` overrides it, as for `getAccessMe`.
+  { name: "invitesApi.listStepUp", method: "GET", path: "/trips/{id}/invites", call: (a) => a.invitesApi.listStepUp(A), kind: "stepup" },
   { name: "invitesApi.create", method: "POST", path: "/trips/{id}/invites", call: (a) => a.invitesApi.create(A, { name: "Test Guest" }) },
   { name: "invitesApi.revoke", method: "DELETE", path: "/trips/{id}/invites/{id}", call: (a) => a.invitesApi.revoke(A, B) },
   { name: "account.getMe", method: "GET", path: "/auth/me", call: (a) => a.account.getMe() },
@@ -2214,6 +2238,8 @@ const WRAPPERS: WrapperCase[] = [
   { name: "account.setPrimaryEmail", method: "PUT", path: "/auth/me/emails/{id}/primary", call: (a) => a.account.setPrimaryEmail(A) },
   { name: "account.listGrants", method: "GET", path: "/auth/me/grants", call: (a) => a.account.listGrants() },
   { name: "account.revokeGrant", method: "DELETE", path: "/auth/me/grants/{id}", call: (a) => a.account.revokeGrant(A) },
+  { name: "account.listDevices", method: "GET", path: "/auth/me/devices", call: (a) => a.account.listDevices() },
+  { name: "account.revokeDevice", method: "DELETE", path: "/auth/me/devices/{id}", call: (a) => a.account.revokeDevice(A) },
   { name: "usersApi.list", method: "GET", path: "/auth/users", call: (a) => a.usersApi.list() },
   { name: "invitesApi.getInfo", method: "GET", path: "/auth/invite/{token}", call: (a) => a.invitesApi.getInfo("fx-t") },
   { name: "invitesApi.accept", method: "POST", path: "/auth/invite/{token}/accept", call: (a) => a.invitesApi.accept("fx-t") },
@@ -2227,6 +2253,8 @@ const WRAPPERS: WrapperCase[] = [
   { name: "admin.deleteServiceIdentity", method: "DELETE", path: "/admin/service-identities/{id}", call: (a) => a.admin.deleteServiceIdentity(A) },
   { name: "admin.listGrants", method: "GET", path: "/admin/grants", call: (a) => a.admin.listGrants() },
   { name: "admin.revokeGrant", method: "DELETE", path: "/admin/grants/{id}/{id}", call: (a) => a.admin.revokeGrant(A, B) },
+  { name: "admin.listDevices", method: "GET", path: "/admin/devices", call: (a) => a.admin.listDevices() },
+  { name: "admin.revokeDevice", method: "DELETE", path: "/admin/devices/{id}", call: (a) => a.admin.revokeDevice(A) },
   { name: "admin.listOAuthClients", method: "GET", path: "/admin/oauth-clients", call: (a) => a.admin.listOAuthClients() },
   { name: "admin.createOAuthClient", method: "POST", path: "/admin/oauth-clients", call: (a) => a.admin.createOAuthClient({ clientName: "App", redirectUris: ["https://app.example.test/cb"] } as never) },
   { name: "admin.deleteOAuthClient", method: "DELETE", path: "/admin/oauth-clients/{id}", call: (a) => a.admin.deleteOAuthClient(A) },
@@ -2342,6 +2370,21 @@ describe("step-up calls (TDD 7.2, 10.2)", () => {
       expect(f.flags.isDeviceEnrolled()).toBe(true);
     },
   );
+
+  it("invitesApi.listStepUp (H1): GET on /api, a redirect says to sign in again and changes no state; list stays on the device entrance", async () => {
+    const f = await dev({ "GET /api/device/trips/fx-a/invites": ok([]) });
+    await f.api.invitesApi.list(A);
+    expect(sentTo(f.fetchMock)).toEqual(["GET /api/device/trips/fx-a/invites"]);
+    const redirecting = stubFetch(vi.fn<typeof fetch>(async () => opaqueRedirect()));
+    const e = (await rejection(f.api.invitesApi.listStepUp(A))) as InstanceType<typeof ApiError>;
+    expect(splitUrl(fetchCall(redirecting).url)).toEqual({ mount: "access", path: "/trips/{}/invites" });
+    expect(f.api.isStepUpNeeded(e)).toBe(true);
+    expect(f.states).toEqual([]);
+    expect(f.flags.isDeviceEnrolled()).toBe(true);
+    // Answered: the rows come back with their tokens.
+    stubFetch(vi.fn<typeof fetch>(async () => jsonResponse([{ id: "fx-i", token: "fx-tok" }])));
+    expect(await f.api.invitesApi.listStepUp(A)).toEqual([{ id: "fx-i", token: "fx-tok" }]);
+  });
 
   it("an ordinary Access redirect is not a step-up: signin reported, isConnectionChange true, isStepUpNeeded false", async () => {
     const f = await dev({ [A_TRIPS]: () => opaqueRedirect() }, "live", { enrolled: false });

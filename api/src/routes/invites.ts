@@ -1,6 +1,6 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { getDb, type Env } from "../db";
-import { requireMount } from "../lib/mount";
+import { mountOf, requireMount } from "../lib/mount";
 import { createInvite, deleteInvite, listInvites } from "../services/invites";
 
 const app = new OpenAPIHono<Env>();
@@ -50,6 +50,8 @@ app.openapi(
   async (c) => {
     const { tripId } = c.req.valid("param");
     const rows = await listInvites(getDb(c.env.DB), c.get("user"), tripId);
+    // A pending invite is a bearer credential: the device entrance never returns one (TDD 10.4b, H1).
+    if (mountOf(c) === "device") return c.json(rows.map((r) => ({ ...r, token: "" })) as any, 200);
     return c.json(rows as any, 200);
   }
 );

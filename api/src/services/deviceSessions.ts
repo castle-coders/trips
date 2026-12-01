@@ -260,9 +260,15 @@ function expiresAtOf(row: SessionRow | { lastSeenAt: string; maxExpiresAt: strin
 
 // --- 6.1 Enroll ---
 
+/** Message of the refusal for a device ended from a list; the route maps it to `login-required`. */
+export const SIGN_IN_AGAIN_MESSAGE = "A newer sign-in is needed to install this device again";
+
 /**
  * Create a device for `actor` and return its credentials. Only web and dev actors may enroll
- * (a service token or a device session must not mint a device). Purges the user's long-dead
+ * (a service token or a device session must not mint a device). `accessIssuedAt` is the ISO time
+ * the actor's Access token was issued (TDD 10.4b, H2): when one of the user's devices was ended
+ * by the user or an admin at or after that time, the enrollment is refused with
+ * `ServiceError("forbidden", SIGN_IN_AGAIN_MESSAGE)` until a newer Access login. Purges the user's long-dead
  * rows, ends the least recently used device when the user is at the limit, and inserts the row
  * with its audit record in one batch.
  */
@@ -271,11 +277,25 @@ export async function enrollDevice(
   actor: Actor,
   userAgent: string | null,
   cfg: DeviceSessionConfig,
-  now: Date
+  now: Date,
+  accessIssuedAt: string
 ): Promise<IssuedCredentials> {
   if (actor.channel !== "web" && actor.channel !== "dev") throw new ServiceError("forbidden", "Forbidden");
 
   return guarded("enroll", async () => {
+    const endedSince = await db
+      .select({ id: deviceSessions.id })
+      .from(deviceSessions)
+      .where(
+        and(
+          eq(deviceSessions.userId, actor.id),
+          inArray(deviceSessions.revokedReason, ["user", "admin"]),
+          sql`${deviceSessions.revokedAt} >= ${accessIssuedAt}`
+        )
+      )
+      .limit(1);
+    if (endedSince.length > 0) throw new ServiceError("forbidden", SIGN_IN_AGAIN_MESSAGE);
+
     const nowMs = now.getTime();
     const nowIso = now.toISOString();
     const purgeCutoff = new Date(nowMs - PURGE_AFTER_MS).toISOString();
@@ -489,6 +509,8 @@ export async function authenticateSession(
 
 /** Most values of each kind sent in one query, so the bound parameters stay under D1's limit. */
 const END_CHUNK = 30;
+/** Values per cookie name that sign-out considers; the rest are ignored. */
+const MAX_END_VALUES = 200;
 
 function uniqueNonEmpty(values: string[]): string[] {
   return [...new Set(values.filter((v) => v.length > 0))];
@@ -506,8 +528,9 @@ export async function endByCredentials(
   now: Date,
   requestId: string | null
 ): Promise<void> {
-  const deviceTokens = uniqueNonEmpty(tokens.deviceTokens);
-  const sessionTokens = uniqueNonEmpty(tokens.sessionTokens);
+  // At most MAX_END_VALUES per cookie name are considered (Phase 3 security review L3, H3).
+  const deviceTokens = uniqueNonEmpty(tokens.deviceTokens.slice(0, MAX_END_VALUES));
+  const sessionTokens = uniqueNonEmpty(tokens.sessionTokens.slice(0, MAX_END_VALUES));
   if (deviceTokens.length === 0 && sessionTokens.length === 0) return;
 
   return guarded("end", async () => {

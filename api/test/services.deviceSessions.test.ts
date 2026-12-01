@@ -9,6 +9,7 @@ import { auditInsertIfRevoked } from "../src/services/audit";
 import {
   MAX_DEVICES_PER_USER,
   PURGE_AFTER_MS,
+  SIGN_IN_AGAIN_MESSAGE,
   TOUCH_INTERVAL_MS,
   authenticateSession,
   deviceLabel,
@@ -27,6 +28,7 @@ import { expectServiceError, seedRoleWorld, testDb, type RoleWorld } from "./hel
 import { auditRows, toActor } from "./helpers/audit";
 import { dbAfterFirstSelect } from "./helpers/device";
 
+const LOGIN_AFTER_ALL = "2099-01-01T00:00:00.000Z"; // an Access login newer than any revocation in these tests: the H2 rule never refuses
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -145,7 +147,7 @@ describe("deviceLabel", () => {
 
 describe("enrollDevice", () => {
   it("stores only SHA-256 hashes: neither token appears in any column of device_sessions or audit_events", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const r = await row(c.deviceId);
     expect(r.tokenHash).toBe(await sha256Hex(c.deviceToken));
     expect(r.sessionHash).toBe(await sha256Hex(c.sessionToken));
@@ -160,7 +162,7 @@ describe("enrollDevice", () => {
 
   it("sets the label from the user agent, the times from now and the config, and no previous token", async () => {
     const ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Version/17.4 Mobile/15E148 Safari/604.1";
-    const c = await enrollDevice(db(), owner(), ua, CFG, T0);
+    const c = await enrollDevice(db(), owner(), ua, CFG, T0, LOGIN_AFTER_ALL);
     const r = await row(c.deviceId);
     expect(r.label).toBe("iPhone, Safari");
     expect(r.userId).toBe(w.users.owner.id);
@@ -175,12 +177,12 @@ describe("enrollDevice", () => {
   });
 
   it("leaves maxExpiresAt null when the absolute limit is off", async () => {
-    const c = await enrollDevice(db(), owner(), null, CFG_NO_MAX, T0);
+    const c = await enrollDevice(db(), owner(), null, CFG_NO_MAX, T0, LOGIN_AFTER_ALL);
     expect((await row(c.deviceId)).maxExpiresAt).toBeNull();
   });
 
   it("writes one create audit record by the enrolling user on channel web", async () => {
-    const c = await enrollDevice(db(), owner({ requestId: "ray-1" }), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner({ requestId: "ray-1" }), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const recs = (await auditRows()).filter((e) => e.entityType === "device_session");
     expect(recs).toHaveLength(1);
     expect(recs[0]).toMatchObject({
@@ -193,15 +195,15 @@ describe("enrollDevice", () => {
   });
 
   it("allows the dev channel and records it", async () => {
-    await enrollDevice(db(), owner({ channel: "dev" }), "UA", CFG, T0);
+    await enrollDevice(db(), owner({ channel: "dev" }), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const recs = (await auditRows()).filter((e) => e.entityType === "device_session");
     expect(recs[0].channel).toBe("dev");
   });
 
   it("refuses a service_token actor and a device_session actor with forbidden, writing nothing", async () => {
-    await expectServiceError(enrollDevice(db(), owner({ channel: "service_token" }), "UA", CFG, T0), "forbidden");
+    await expectServiceError(enrollDevice(db(), owner({ channel: "service_token" }), "UA", CFG, T0, LOGIN_AFTER_ALL), "forbidden");
     await expectServiceError(
-      enrollDevice(db(), owner({ channel: "device_session", clientId: crypto.randomUUID() }), "UA", CFG, T0),
+      enrollDevice(db(), owner({ channel: "device_session", clientId: crypto.randomUUID() }), "UA", CFG, T0, LOGIN_AFTER_ALL),
       "forbidden"
     );
     expect(await db().select().from(deviceSessions)).toHaveLength(0);
@@ -212,9 +214,9 @@ describe("enrollDevice", () => {
     const ids: string[] = [];
     // Enrolled out of order of creation so that "oldest lastSeenAt" is not "first inserted".
     const offsets = [...Array(MAX_DEVICES_PER_USER).keys()].map((i) => (i + 7) % MAX_DEVICES_PER_USER);
-    for (const i of offsets) ids.push((await enrollDevice(db(), owner(), "UA", CFG, at(T0, i * MIN))).deviceId);
+    for (const i of offsets) ids.push((await enrollDevice(db(), owner(), "UA", CFG, at(T0, i * MIN), LOGIN_AFTER_ALL)).deviceId);
     const oldest = ids[offsets.indexOf(0)];
-    const c = await enrollDevice(db(), owner({ requestId: "ray-limit" }), "UA", CFG, at(T0, HOUR));
+    const c = await enrollDevice(db(), owner({ requestId: "ray-limit" }), "UA", CFG, at(T0, HOUR), LOGIN_AFTER_ALL);
     const r = await row(oldest);
     expect(r.revokedReason).toBe("limit");
     expect(r.revokedAt).toBe(at(T0, HOUR).toISOString());
@@ -232,9 +234,9 @@ describe("enrollDevice", () => {
   });
 
   it("does not count another user's devices or revoked or expired ones toward the limit", async () => {
-    for (let i = 0; i < MAX_DEVICES_PER_USER; i++) await enrollDevice(db(), admin(), "UA", CFG, at(T0, i * MIN));
-    for (let i = 0; i < MAX_DEVICES_PER_USER - 1; i++) await enrollDevice(db(), owner(), "UA", CFG, at(T0, i * MIN));
-    await enrollDevice(db(), owner(), "UA", CFG, at(T0, HOUR));
+    for (let i = 0; i < MAX_DEVICES_PER_USER; i++) await enrollDevice(db(), admin(), "UA", CFG, at(T0, i * MIN), LOGIN_AFTER_ALL);
+    for (let i = 0; i < MAX_DEVICES_PER_USER - 1; i++) await enrollDevice(db(), owner(), "UA", CFG, at(T0, i * MIN), LOGIN_AFTER_ALL);
+    await enrollDevice(db(), owner(), "UA", CFG, at(T0, HOUR), LOGIN_AFTER_ALL);
     expect(await revokeRecords()).toHaveLength(0);
   });
 
@@ -255,7 +257,7 @@ describe("enrollDevice", () => {
       revokedAt: at(now, -PURGE_AFTER_MS - 1).toISOString(),
       revokedReason: "user",
     });
-    await enrollDevice(db(), owner(), "UA", CFG, now);
+    await enrollDevice(db(), owner(), "UA", CFG, now, LOGIN_AFTER_ALL);
     expect(await rowOrNull(kept)).not.toBeNull();
     expect(await rowOrNull(gone)).toBeNull();
     expect(await rowOrNull(other)).not.toBeNull(); // only the enrolling user's rows are purged
@@ -265,7 +267,7 @@ describe("enrollDevice", () => {
     const now = at(T0, 400 * DAY);
     const kept = await insertRow(w.users.owner.id, { lastSeenAt: at(now, -PURGE_AFTER_MS - CFG.idleMs).toISOString() });
     const gone = await insertRow(w.users.owner.id, { lastSeenAt: at(now, -PURGE_AFTER_MS - CFG.idleMs - 1).toISOString() });
-    await enrollDevice(db(), owner(), "UA", CFG, now);
+    await enrollDevice(db(), owner(), "UA", CFG, now, LOGIN_AFTER_ALL);
     expect(await rowOrNull(kept)).not.toBeNull();
     expect(await rowOrNull(gone)).toBeNull();
   });
@@ -280,7 +282,7 @@ describe("enrollDevice", () => {
       lastSeenAt: now.toISOString(),
       maxExpiresAt: at(now, -PURGE_AFTER_MS - 1).toISOString(),
     });
-    await enrollDevice(db(), owner(), "UA", CFG, now);
+    await enrollDevice(db(), owner(), "UA", CFG, now, LOGIN_AFTER_ALL);
     expect(await rowOrNull(kept)).not.toBeNull();
     expect(await rowOrNull(gone)).toBeNull();
   });
@@ -288,7 +290,7 @@ describe("enrollDevice", () => {
 
 describe("exchangeDeviceToken", () => {
   it("rotation A: the current token yields a new pair; the old token becomes the unretired previous token; the old session dies", async () => {
-    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const t1 = at(T0, HOUR);
     const res = await exchangeDeviceToken(db(), c0.deviceToken, CFG, t1, "ray-x");
     if (!res.ok) throw new Error("expected ok");
@@ -309,7 +311,7 @@ describe("exchangeDeviceToken", () => {
   });
 
   it("rotation B: the previous token before retirement gives a fresh pair and leaves the previous hash as it was", async () => {
-    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const a = await exchangeDeviceToken(db(), c0.deviceToken, CFG, at(T0, HOUR), null);
     if (!a.ok) throw new Error("expected ok");
     const prevBefore = (await row(c0.deviceId)).prevTokenHash;
@@ -325,7 +327,7 @@ describe("exchangeDeviceToken", () => {
   });
 
   it("the previous token after its retirement is reuse: the device is revoked with reuse_detected and the answer is invalid", async () => {
-    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const a = await exchangeDeviceToken(db(), c0.deviceToken, CFG, at(T0, HOUR), null);
     if (!a.ok) throw new Error("expected ok");
     // First use of the new session retires the previous token.
@@ -350,7 +352,7 @@ describe("exchangeDeviceToken", () => {
   });
 
   it("idle at 29 days is ok and moves the idle expiry to 30 days from now", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const now = at(T0, 29 * DAY);
     const res = await exchangeDeviceToken(db(), c.deviceToken, CFG, now, null);
     expect(res.ok).toBe(true);
@@ -359,7 +361,7 @@ describe("exchangeDeviceToken", () => {
   });
 
   it("idle exactly at the limit is invalid and revokes with reason idle", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const now = at(T0, 30 * DAY);
     expect(await exchangeDeviceToken(db(), c.deviceToken, CFG, now, null)).toEqual({ ok: false, reason: "invalid" });
     expect((await row(c.deviceId)).revokedReason).toBe("idle");
@@ -367,18 +369,18 @@ describe("exchangeDeviceToken", () => {
   });
 
   it("idle one ms before the limit is still ok", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     expect((await exchangeDeviceToken(db(), c.deviceToken, CFG, at(T0, 30 * DAY - 1), null)).ok).toBe(true);
   });
 
   it("idle at 31 days is invalid and revokes with reason idle", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     expect(await exchangeDeviceToken(db(), c.deviceToken, CFG, at(T0, 31 * DAY), null)).toEqual({ ok: false, reason: "invalid" });
     expect((await row(c.deviceId)).revokedReason).toBe("idle");
   });
 
   it("absolute limit on: past it is max_age even for a device used the minute before; exactly at it is also expired", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     // Keep the device active by exchanging every 29 days until just before the limit.
     let token = c.deviceToken;
     for (let d = 29; d < 180; d += 29) {
@@ -393,25 +395,25 @@ describe("exchangeDeviceToken", () => {
   });
 
   it("absolute limit on: one ms before maxExpiresAt is ok", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await db().update(deviceSessions).set({ lastSeenAt: at(T0, 179 * DAY).toISOString() }).where(eq(deviceSessions.id, c.deviceId));
     expect((await exchangeDeviceToken(db(), c.deviceToken, CFG, at(T0, 180 * DAY - 1), null)).ok).toBe(true);
   });
 
   it("absolute limit off (maxAgeMs null): a device older than 180 days that is not idle is ok", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG_NO_MAX, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG_NO_MAX, T0, LOGIN_AFTER_ALL);
     await db().update(deviceSessions).set({ lastSeenAt: at(T0, 399 * DAY).toISOString() }).where(eq(deviceSessions.id, c.deviceId));
     expect((await exchangeDeviceToken(db(), c.deviceToken, CFG_NO_MAX, at(T0, 400 * DAY), null)).ok).toBe(true);
   });
 
   it("when both limits are passed the reason is idle", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     expect(await exchangeDeviceToken(db(), c.deviceToken, CFG, at(T0, 400 * DAY), null)).toEqual({ ok: false, reason: "invalid" });
     expect((await row(c.deviceId)).revokedReason).toBe("idle");
   });
 
   it("a retired previous token is reuse even when the device is also expired (reuse is checked before expiry)", async () => {
-    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const a = await exchangeDeviceToken(db(), c0.deviceToken, CFG, at(T0, HOUR), null);
     if (!a.ok) throw new Error("expected ok");
     await authenticateSession(db(), a.credentials.sessionToken, CFG, at(T0, HOUR + MIN), null);
@@ -420,14 +422,14 @@ describe("exchangeDeviceToken", () => {
   });
 
   it("a revoked row is invalid and writes no further audit record", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await revokeDevice(db(), owner(), c.deviceId, "self", at(T0, MIN));
     expect(await exchangeDeviceToken(db(), c.deviceToken, CFG, at(T0, 2 * MIN), null)).toEqual({ ok: false, reason: "invalid" });
     expect(await revokeRecords(c.deviceId)).toHaveLength(1);
   });
 
   it("an unknown token is invalid and changes nothing", async () => {
-    await enrollDevice(db(), owner(), "UA", CFG, T0);
+    await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const before = JSON.stringify(await db().select().from(deviceSessions));
     expect(await exchangeDeviceToken(db(), newToken(), CFG, at(T0, MIN), null)).toEqual({ ok: false, reason: "invalid" });
     expect(JSON.stringify(await db().select().from(deviceSessions))).toBe(before);
@@ -441,7 +443,7 @@ describe("exchangeDeviceToken", () => {
     // every round assert that no result is anything but ok/conflict and that at least one is ok.
     let conflicts = 0;
     for (let i = 0; i < 8; i++) {
-      const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+      const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
       const [x, y] = await Promise.all([
         exchangeDeviceToken(db(), c.deviceToken, CFG, at(T0, HOUR), null),
         exchangeDeviceToken(db(), c.deviceToken, CFG, at(T0, HOUR), null),
@@ -463,7 +465,7 @@ describe("exchangeDeviceToken", () => {
   });
 
   it("a conflict issues nothing: the stored hashes belong to the winner only", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const results = await Promise.all([
       exchangeDeviceToken(db(), c.deviceToken, CFG, at(T0, HOUR), null),
       exchangeDeviceToken(db(), c.deviceToken, CFG, at(T0, HOUR), null),
@@ -481,7 +483,7 @@ describe("exchangeDeviceToken", () => {
   });
 
   it("a rotation B whose previous token was retired in between is a conflict and stores no new pair (6.2, M6)", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const a = await exchangeDeviceToken(db(), c.deviceToken, CFG, at(T0, MIN), null); // rotation A
     if (!a.ok) throw new Error("rotation A failed");
     const before = await row(c.deviceId);
@@ -502,7 +504,7 @@ describe("exchangeDeviceToken", () => {
 
 describe("races between a read and a write", () => {
   it("a touch never retires the previous token of an exchange that rotated in between (6.3, M6)", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     // Stale, so the touch will run.
     await db().update(deviceSessions).set({ lastSeenAt: T0.toISOString() }).where(eq(deviceSessions.id, c.deviceId));
     const now = at(T0, 2 * HOUR);
@@ -517,7 +519,7 @@ describe("races between a read and a write", () => {
   });
 
   it("revokeDevice that loses the race to a revocation with another time and reason is not_found with no record (6.4, F8)", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const hooked = dbAfterFirstSelect(db(), async () => {
       await db()
         .update(deviceSessions)
@@ -531,7 +533,7 @@ describe("races between a read and a write", () => {
 
   it("auditInsertIfRevoked writes nothing for a row revoked with another time or reason (F8)", async () => {
     const mk = async () => {
-      const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+      const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
       const revokedAt = at(T0, HOUR).toISOString();
       await db().update(deviceSessions).set({ revokedAt, revokedReason: "idle" }).where(eq(deviceSessions.id, c.deviceId));
       return { c, revokedAt };
@@ -575,7 +577,7 @@ describe("newToken", () => {
 
 describe("authenticateSession", () => {
   it("returns an actor on channel device_session with the device id, label and request id", async () => {
-    const c = await enrollDevice(db(), owner(), "Mozilla/5.0 (Windows NT 10.0) Firefox/125.0", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "Mozilla/5.0 (Windows NT 10.0) Firefox/125.0", CFG, T0, LOGIN_AFTER_ALL);
     const a = await authenticateSession(db(), c.sessionToken, CFG, at(T0, MIN), "ray-a");
     expect(a).toEqual({
       id: w.users.owner.id,
@@ -590,7 +592,7 @@ describe("authenticateSession", () => {
   });
 
   it("takes the role from the users table on every call", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     expect((await authenticateSession(db(), c.sessionToken, CFG, at(T0, MIN), null))?.role).toBe("editor");
     await db().update(users).set({ role: "viewer" }).where(eq(users.id, w.users.owner.id));
     expect((await authenticateSession(db(), c.sessionToken, CFG, at(T0, 2 * MIN), null))?.role).toBe("viewer");
@@ -601,7 +603,7 @@ describe("authenticateSession", () => {
   });
 
   it("a session expiring exactly now is null and does not revoke; one ms before it is valid", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const exp = at(T0, CFG.sessionTtlMs);
     expect(await authenticateSession(db(), c.sessionToken, CFG, at(exp, -1), null)).not.toBeNull();
     expect(await authenticateSession(db(), c.sessionToken, CFG, exp, null)).toBeNull();
@@ -610,7 +612,7 @@ describe("authenticateSession", () => {
   });
 
   it("an idle-expired device is revoked with reason idle and null, recorded as the device's user", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     // Session still unexpired, so the device-expiry check must be the one that fires.
     await db().update(deviceSessions).set({ sessionExpiresAt: at(T0, 365 * DAY).toISOString() }).where(eq(deviceSessions.id, c.deviceId));
     const now = at(T0, 30 * DAY);
@@ -625,7 +627,7 @@ describe("authenticateSession", () => {
   });
 
   it("an absolute-limit-expired device is revoked with reason max_age; exactly at maxExpiresAt is expired", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await db()
       .update(deviceSessions)
       .set({ lastSeenAt: at(T0, 179 * DAY).toISOString(), sessionExpiresAt: at(T0, 365 * DAY).toISOString() })
@@ -636,19 +638,19 @@ describe("authenticateSession", () => {
   });
 
   it("a device expired on both limits is revoked as idle; an expired device with an expired session is revoked, not just refused", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     expect(await authenticateSession(db(), c.sessionToken, CFG, at(T0, 400 * DAY), null)).toBeNull();
     expect((await row(c.deviceId)).revokedReason).toBe("idle");
   });
 
   it("a revoked device is null", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await revokeDevice(db(), owner(), c.deviceId, "self", at(T0, MIN));
     expect(await authenticateSession(db(), c.sessionToken, CFG, at(T0, 2 * MIN), null)).toBeNull();
   });
 
   it("writes the touch only when lastSeenAt is strictly more than TOUCH_INTERVAL_MS old", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await authenticateSession(db(), c.sessionToken, CFG, at(T0, TOUCH_INTERVAL_MS - 1), null);
     expect((await row(c.deviceId)).lastSeenAt).toBe(T0.toISOString());
     await authenticateSession(db(), c.sessionToken, CFG, at(T0, TOUCH_INTERVAL_MS), null);
@@ -662,7 +664,7 @@ describe("authenticateSession", () => {
   });
 
   it("the first use of a session after an exchange retires the previous token without moving lastSeenAt", async () => {
-    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const t1 = at(T0, 2 * HOUR);
     const a = await exchangeDeviceToken(db(), c0.deviceToken, CFG, t1, null);
     if (!a.ok) throw new Error("expected ok");
@@ -672,7 +674,7 @@ describe("authenticateSession", () => {
   });
 
   it("the old session after an exchange is null (M6, deterministic form): it cannot retire the new previous token", async () => {
-    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const t1 = at(T0, 2 * HOUR);
     const a = await exchangeDeviceToken(db(), c0.deviceToken, CFG, t1, null);
     if (!a.ok) throw new Error("expected ok");
@@ -689,7 +691,7 @@ describe("authenticateSession", () => {
     // either the touch ran first (and the rotation then reset the flag), or it ran after and its
     // session_hash condition failed. Run several rounds to hit both orders.
     for (let i = 0; i < 8; i++) {
-      const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+      const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
       const now = at(T0, 2 * HOUR); // stale: a touch is due
       const [, ex] = await Promise.all([
         authenticateSession(db(), c.sessionToken, CFG, now, null),
@@ -703,7 +705,7 @@ describe("authenticateSession", () => {
   });
 
   it("a revoked or expired row is never revived by the touch", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await revokeDevice(db(), owner(), c.deviceId, "self", at(T0, MIN));
     await authenticateSession(db(), c.sessionToken, CFG, at(T0, 3 * HOUR), null);
     const r = await row(c.deviceId);
@@ -714,7 +716,7 @@ describe("authenticateSession", () => {
 
 describe("endByCredentials", () => {
   it("ends the device by its current device token, as the device's user on channel device_session, reason signed_out", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const now = at(T0, MIN);
     await endByCredentials(db(), { deviceTokens: [c.deviceToken], sessionTokens: [] }, now, "ray-end");
     const r = await row(c.deviceId);
@@ -733,7 +735,7 @@ describe("endByCredentials", () => {
 
   it("ends the device by the previous token after a rotation, retired or not (F3)", async () => {
     for (const retire of [false, true]) {
-      const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0);
+      const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
       const a = await exchangeDeviceToken(db(), c0.deviceToken, CFG, at(T0, HOUR), null);
       if (!a.ok) throw new Error("expected ok");
       if (retire) await authenticateSession(db(), a.credentials.sessionToken, CFG, at(T0, HOUR + MIN), null);
@@ -743,14 +745,14 @@ describe("endByCredentials", () => {
   });
 
   it("ends the device by the session token alone", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await endByCredentials(db(), { deviceTokens: [], sessionTokens: [c.sessionToken] }, at(T0, MIN), null);
     expect((await row(c.deviceId)).revokedReason).toBe("signed_out");
   });
 
   it("a real value among 70 garbage device values and 70 garbage session values still ends the real row", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
-    const other = await enrollDevice(db(), admin(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const other = await enrollDevice(db(), admin(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const junk = () => Array.from({ length: 70 }, () => newToken());
     const dev = junk();
     dev.splice(45, 0, c.deviceToken, "", c.deviceToken);
@@ -762,15 +764,15 @@ describe("endByCredentials", () => {
   });
 
   it("a real value at the far end of many session values ends the row", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const ses = [...Array.from({ length: 95 }, () => newToken()), c.sessionToken];
     await endByCredentials(db(), { deviceTokens: [], sessionTokens: ses }, at(T0, MIN), null);
     expect((await row(c.deviceId)).revokedReason).toBe("signed_out");
   });
 
   it("ends every device any value matches, one record each", async () => {
-    const a = await enrollDevice(db(), owner(), "UA", CFG, T0);
-    const b = await enrollDevice(db(), admin(), "UA", CFG, T0);
+    const a = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const b = await enrollDevice(db(), admin(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await endByCredentials(db(), { deviceTokens: [a.deviceToken], sessionTokens: [b.sessionToken] }, at(T0, MIN), null);
     expect((await row(a.deviceId)).revokedAt).not.toBeNull();
     expect((await row(b.deviceId)).revokedAt).not.toBeNull();
@@ -784,13 +786,13 @@ describe("endByCredentials", () => {
   });
 
   it("an unknown value is not an error and changes nothing", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await expect(endByCredentials(db(), { deviceTokens: [newToken()], sessionTokens: [newToken()] }, T0, null)).resolves.toBeUndefined();
     expect((await row(c.deviceId)).revokedAt).toBeNull();
   });
 
   it("an already revoked device is not an error and gets no second audit record, also when two sign-outs race", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const now = at(T0, MIN);
     await Promise.all([
       endByCredentials(db(), { deviceTokens: [c.deviceToken], sessionTokens: [] }, now, null),
@@ -804,7 +806,7 @@ describe("endByCredentials", () => {
 
 describe("revokeDevice", () => {
   it("self, own device: reason user, audit actor is the caller on the caller's channel", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const now = at(T0, MIN);
     await revokeDevice(db(), owner({ requestId: "ray-r" }), c.deviceId, "self", now);
     expect((await row(c.deviceId)).revokedReason).toBe("user");
@@ -813,20 +815,20 @@ describe("revokeDevice", () => {
   });
 
   it("self, another user's device: not_found, and the device stays active", async () => {
-    const c = await enrollDevice(db(), admin(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), admin(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await expectServiceError(revokeDevice(db(), owner(), c.deviceId, "self", at(T0, MIN)), "not_found");
     await expectServiceError(revokeDevice(db(), admin(), crypto.randomUUID(), "self", at(T0, MIN)), "not_found");
     expect((await row(c.deviceId)).revokedAt).toBeNull();
   });
 
   it("an admin revoking own device through self scope records reason user", async () => {
-    const c = await enrollDevice(db(), admin(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), admin(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await revokeDevice(db(), admin(), c.deviceId, "self", at(T0, MIN));
     expect((await row(c.deviceId)).revokedReason).toBe("user");
   });
 
   it("an admin through admin scope can revoke any user's device: reason admin, actor the admin", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await revokeDevice(db(), admin(), c.deviceId, "admin", at(T0, MIN));
     expect((await row(c.deviceId)).revokedReason).toBe("admin");
     const [rec] = await revokeRecords(c.deviceId);
@@ -834,13 +836,13 @@ describe("revokeDevice", () => {
   });
 
   it("a non-admin with admin scope is forbidden", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await expectServiceError(revokeDevice(db(), owner(), c.deviceId, "admin", at(T0, MIN)), "forbidden");
     expect((await row(c.deviceId)).revokedAt).toBeNull();
   });
 
   it("an already revoked or unknown id is not_found in both scopes", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await revokeDevice(db(), owner(), c.deviceId, "self", at(T0, MIN));
     await expectServiceError(revokeDevice(db(), owner(), c.deviceId, "self", at(T0, 2 * MIN)), "not_found");
     await expectServiceError(revokeDevice(db(), admin(), c.deviceId, "admin", at(T0, 2 * MIN)), "not_found");
@@ -849,7 +851,7 @@ describe("revokeDevice", () => {
 
   it("two concurrent revocations with the same now: one succeeds, one is not_found, exactly one audit record (FDD 10 criterion 18)", async () => {
     for (let i = 0; i < 5; i++) {
-      const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+      const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
       const now = at(T0, MIN);
       const results = await Promise.allSettled([
         revokeDevice(db(), owner(), c.deviceId, "self", now),
@@ -864,7 +866,7 @@ describe("revokeDevice", () => {
   });
 
   it("a user revoke racing an admin revoke leaves one record", async () => {
-    const c = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     const now = at(T0, MIN);
     await Promise.allSettled([
       revokeDevice(db(), owner(), c.deviceId, "self", now),
@@ -876,12 +878,12 @@ describe("revokeDevice", () => {
 
 describe("listDevices and listAllDevices", () => {
   it("lists only the user's active devices, newest lastSeenAt first, with the current flag", async () => {
-    const a = await enrollDevice(db(), owner(), "UA", CFG, T0);
-    const b = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 2 * HOUR));
-    const c = await enrollDevice(db(), owner(), "UA", CFG, at(T0, HOUR));
-    const revoked = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 3 * HOUR));
+    const a = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const b = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 2 * HOUR), LOGIN_AFTER_ALL);
+    const c = await enrollDevice(db(), owner(), "UA", CFG, at(T0, HOUR), LOGIN_AFTER_ALL);
+    const revoked = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 3 * HOUR), LOGIN_AFTER_ALL);
     await revokeDevice(db(), owner(), revoked.deviceId, "self", at(T0, 4 * HOUR));
-    await enrollDevice(db(), admin(), "UA", CFG, at(T0, 3 * HOUR));
+    await enrollDevice(db(), admin(), "UA", CFG, at(T0, 3 * HOUR), LOGIN_AFTER_ALL);
     const list = await listDevices(db(), w.users.owner.id, c.deviceId, CFG, at(T0, 5 * HOUR));
     expect(list.map((d) => d.id)).toEqual([b.deviceId, c.deviceId, a.deviceId]);
     expect(list.map((d) => d.current)).toEqual([false, true, false]);
@@ -897,7 +899,7 @@ describe("listDevices and listAllDevices", () => {
   });
 
   it("leaves expired rows out, exactly at each limit, and keeps the row one ms before", async () => {
-    const a = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const a = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     expect(await listDevices(db(), w.users.owner.id, null, CFG, at(T0, 30 * DAY - 1))).toHaveLength(1);
     expect(await listDevices(db(), w.users.owner.id, null, CFG, at(T0, 30 * DAY))).toHaveLength(0);
     await db().update(deviceSessions).set({ lastSeenAt: at(T0, 179 * DAY).toISOString() }).where(eq(deviceSessions.id, a.deviceId));
@@ -906,11 +908,11 @@ describe("listDevices and listAllDevices", () => {
   });
 
   it("expiresAt is the earlier of lastSeenAt + idle and maxExpiresAt, and the idle one when the limit is off", async () => {
-    const a = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const a = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await db().update(deviceSessions).set({ lastSeenAt: at(T0, 170 * DAY).toISOString() }).where(eq(deviceSessions.id, a.deviceId));
     const [v] = await listDevices(db(), w.users.owner.id, null, CFG, at(T0, 171 * DAY));
     expect(v.expiresAt).toBe(at(T0, 180 * DAY).toISOString());
-    const b = await enrollDevice(db(), admin(), "UA", CFG_NO_MAX, T0);
+    const b = await enrollDevice(db(), admin(), "UA", CFG_NO_MAX, T0, LOGIN_AFTER_ALL);
     const [u] = await listDevices(db(), w.users.admin.id, b.deviceId, CFG_NO_MAX, T0);
     expect(u.expiresAt).toBe(at(T0, 30 * DAY).toISOString());
   });
@@ -920,9 +922,9 @@ describe("listDevices and listAllDevices", () => {
   });
 
   it("listAllDevices includes every user's active devices with userId, userName and userEmail, current by the actor's clientId", async () => {
-    const a = await enrollDevice(db(), owner(), "UA", CFG, T0);
-    const b = await enrollDevice(db(), admin(), "UA", CFG, at(T0, HOUR));
-    const gone = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 2 * HOUR));
+    const a = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const b = await enrollDevice(db(), admin(), "UA", CFG, at(T0, HOUR), LOGIN_AFTER_ALL);
+    const gone = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 2 * HOUR), LOGIN_AFTER_ALL);
     await revokeDevice(db(), owner(), gone.deviceId, "self", at(T0, 3 * HOUR));
     const asDevice = admin({ channel: "device_session", clientId: b.deviceId, clientName: "x" });
     const list = await listAllDevices(db(), asDevice, CFG, at(T0, 4 * HOUR));
@@ -936,8 +938,8 @@ describe("listDevices and listAllDevices", () => {
 
 describe("cascade", () => {
   it("deleting a user deletes their device rows and no one else's", async () => {
-    const a = await enrollDevice(db(), owner(), "UA", CFG, T0);
-    const b = await enrollDevice(db(), admin(), "UA", CFG, T0);
+    const a = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const b = await enrollDevice(db(), admin(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     await db().delete(users).where(eq(users.id, w.users.owner.id));
     expect(await rowOrNull(a.deviceId)).toBeNull();
     expect(await rowOrNull(b.deviceId)).not.toBeNull();
@@ -947,17 +949,17 @@ describe("cascade", () => {
 describe("secrets never reach the database or the audit log", () => {
   it("after enroll, exchange, reuse detection and revocation no token is in any column and no hash is in audit_events", async () => {
     const tokens: string[] = [];
-    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0);
+    const c0 = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
     tokens.push(c0.deviceToken, c0.sessionToken);
     const a = await exchangeDeviceToken(db(), c0.deviceToken, CFG, at(T0, HOUR), "ray-s");
     if (!a.ok) throw new Error("expected ok");
     tokens.push(a.credentials.deviceToken, a.credentials.sessionToken);
     await authenticateSession(db(), a.credentials.sessionToken, CFG, at(T0, HOUR + MIN), null);
     await exchangeDeviceToken(db(), c0.deviceToken, CFG, at(T0, 2 * HOUR), "ray-s"); // reuse_detected
-    const c1 = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 3 * HOUR));
+    const c1 = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 3 * HOUR), LOGIN_AFTER_ALL);
     tokens.push(c1.deviceToken, c1.sessionToken);
     await revokeDevice(db(), owner(), c1.deviceId, "self", at(T0, 4 * HOUR));
-    const c2 = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 5 * HOUR));
+    const c2 = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 5 * HOUR), LOGIN_AFTER_ALL);
     tokens.push(c2.deviceToken, c2.sessionToken);
     await endByCredentials(db(), { deviceTokens: [c2.deviceToken], sessionTokens: [] }, at(T0, 6 * HOUR), null);
 
@@ -974,4 +976,144 @@ describe("secrets never reach the database or the audit log", () => {
     // Sanity: the scan would see a leak if there were one.
     expect(JSON.stringify(await db().select().from(auditEvents))).toBe(auditDump);
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Phase 3 review fixes (TDD 10.4b)
+// ---------------------------------------------------------------------------------------------
+
+describe("enrollDevice after a device was ended from a list (H2)", () => {
+  const ISSUED = T0.toISOString();
+  const endedRow = (userId: string, revokedAt: string, revokedReason: string) =>
+    insertRow(userId, { revokedAt, revokedReason: revokedReason as never });
+  const count = async (userId: string) => (await db().select().from(deviceSessions).where(eq(deviceSessions.userId, userId))).length;
+
+  for (const reason of ["user", "admin"]) {
+    it(`reason ${reason}: revoked_at 1 ms before the iat does not refuse`, async () => {
+      await endedRow(w.users.owner.id, at(T0, -1).toISOString(), reason);
+      await enrollDevice(db(), owner(), "UA", CFG, at(T0, MIN), ISSUED);
+    });
+
+    it(`reason ${reason}: revoked_at equal to the iat is refused (>=), a later one is refused, nothing is written`, async () => {
+      for (const delta of [0, 1, HOUR]) {
+        const u = w.users.owner;
+        const id = await endedRow(u.id, at(T0, delta).toISOString(), reason);
+        const rowsBefore = await count(u.id);
+        const auditBefore = (await auditRows()).length;
+        const err = await expectServiceError(
+          enrollDevice(db(), toActor(u), "UA", CFG, at(T0, 2 * HOUR), ISSUED),
+          "forbidden",
+          SIGN_IN_AGAIN_MESSAGE
+        );
+        expect(err.message).toBe(SIGN_IN_AGAIN_MESSAGE);
+        expect(await count(u.id)).toBe(rowsBefore);
+        expect((await auditRows()).length).toBe(auditBefore);
+        await db().delete(deviceSessions).where(eq(deviceSessions.id, id));
+      }
+    });
+  }
+
+  it("with an iat after revoked_at (by 1 ms) the enrollment goes through", async () => {
+    await endedRow(w.users.owner.id, T0.toISOString(), "user");
+    const c = await enrollDevice(db(), owner(), "UA", CFG, at(T0, MIN), at(T0, 1).toISOString());
+    expect((await row(c.deviceId)).revokedAt).toBeNull();
+  });
+
+  it("the other reasons never refuse, even revoked after the iat", async () => {
+    for (const reason of ["signed_out", "idle", "limit", "reuse_detected", "max_age"]) {
+      await endedRow(w.users.owner.id, at(T0, HOUR).toISOString(), reason);
+    }
+    const c = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 2 * HOUR), ISSUED);
+    expect(c.deviceId).toBeTruthy();
+  });
+
+  it("another user's revoked row never refuses", async () => {
+    await endedRow(w.users.admin.id, at(T0, HOUR).toISOString(), "user");
+    await endedRow(w.users.admin.id, at(T0, HOUR).toISOString(), "admin");
+    const c = await enrollDevice(db(), owner(), "UA", CFG, at(T0, 2 * HOUR), ISSUED);
+    expect(c.deviceId).toBeTruthy();
+  });
+
+  it("a service token and a device session are refused with the wrong-channel message, not the sign-in-again one", async () => {
+    for (const channel of ["service_token", "device_session"] as const) {
+      const err = await expectServiceError(
+        enrollDevice(db(), owner({ channel, clientId: crypto.randomUUID() }), "UA", CFG, T0, LOGIN_AFTER_ALL),
+        "forbidden"
+      );
+      expect(err.message).not.toBe(SIGN_IN_AGAIN_MESSAGE);
+    }
+  });
+});
+
+describe("rotation conditions under a race (security review L1)", () => {
+  it("rotation A: a revoke landing between the read and the update does not rotate", async () => {
+    const c = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const before = await row(c.deviceId);
+    const hooked = dbAfterFirstSelect(db(), async () => {
+      await db()
+        .update(deviceSessions)
+        .set({ revokedAt: at(T0, MIN).toISOString(), revokedReason: "user" })
+        .where(eq(deviceSessions.id, c.deviceId));
+    });
+    const res = await exchangeDeviceToken(hooked, c.deviceToken, CFG, at(T0, 2 * MIN), null);
+    expect(res).toEqual({ ok: false, reason: "conflict" });
+    const after = await row(c.deviceId);
+    expect(after.tokenHash).toBe(before.tokenHash);
+    expect(after.sessionHash).toBe(before.sessionHash);
+    expect(after.revokedReason).toBe("user");
+  });
+
+  it("rotation B: a token two generations old does not win against an (A) rotation that landed in between", async () => {
+    const t0 = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const a1 = await exchangeDeviceToken(db(), t0.deviceToken, CFG, at(T0, MIN), null); // current T1, previous T0 (not retired)
+    if (!a1.ok) throw new Error("expected ok");
+    // B presents T0. Before its update, an (A) rotation by T1 lands: current T2, previous T1, still not retired.
+    let a2Token = "";
+    const hooked = dbAfterFirstSelect(db(), async () => {
+      const a2 = await exchangeDeviceToken(db(), a1.credentials.deviceToken, CFG, at(T0, 2 * MIN), null);
+      if (!a2.ok) throw new Error("expected ok");
+      a2Token = a2.credentials.deviceToken;
+    });
+    const res = await exchangeDeviceToken(hooked, t0.deviceToken, CFG, at(T0, 3 * MIN), null);
+    expect(res).toEqual({ ok: false, reason: "conflict" });
+    const after = await row(t0.deviceId);
+    expect(after.tokenHash).toBe(await sha256Hex(a2Token));
+    expect(after.prevTokenHash).toBe(await sha256Hex(a1.credentials.deviceToken));
+  });
+});
+
+describe("endByCredentials reads at most 200 values per cookie name (H3)", () => {
+  const MAX_END_VALUES = 200; // the service keeps its constant private; the TDD fixes the number
+
+  it("a real device token at position 201 does not end the row; at position 200 it does", async () => {
+    const late = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const early = await enrollDevice(db(), admin(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const junk = (n: number) => Array.from({ length: n }, () => newToken());
+    await endByCredentials(db(), { deviceTokens: [...junk(MAX_END_VALUES), late.deviceToken], sessionTokens: [] }, at(T0, MIN), null);
+    expect((await row(late.deviceId)).revokedAt).toBeNull();
+    await endByCredentials(db(), { deviceTokens: [...junk(MAX_END_VALUES - 1), early.deviceToken, ...junk(50)], sessionTokens: [] }, at(T0, MIN), null);
+    expect((await row(early.deviceId)).revokedReason).toBe("signed_out");
+  });
+
+  it("the cap is per cookie name: a real session token at 201 is ignored, one at 200 ends the row", async () => {
+    const late = await enrollDevice(db(), owner(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const early = await enrollDevice(db(), admin(), "UA", CFG, T0, LOGIN_AFTER_ALL);
+    const junk = (n: number) => Array.from({ length: n }, () => newToken());
+    await endByCredentials(db(), { deviceTokens: junk(MAX_END_VALUES), sessionTokens: [...junk(MAX_END_VALUES), late.sessionToken] }, at(T0, MIN), null);
+    expect((await row(late.deviceId)).revokedAt).toBeNull();
+    await endByCredentials(db(), { deviceTokens: [], sessionTokens: [...junk(MAX_END_VALUES - 1), early.sessionToken] }, at(T0, MIN), null);
+    expect((await row(early.deviceId)).revokedReason).toBe("signed_out");
+  });
+});
+
+describe("revoke records carry the exact before snapshot (correctness review 4)", () => {
+  for (const [scope, reason] of [["self", "user"], ["admin", "admin"]] as const) {
+    it(`reason ${reason}: before is { id, userId, label, lastSeenAt } and nothing else`, async () => {
+      const c = await enrollDevice(db(), owner(), "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/604.1", CFG, T0, LOGIN_AFTER_ALL);
+      const r0 = await row(c.deviceId);
+      await revokeDevice(db(), scope === "admin" ? admin() : owner(), c.deviceId, scope, at(T0, MIN));
+      const [rec] = await revokeRecords(c.deviceId);
+      expect(rec.before).toEqual({ id: c.deviceId, userId: w.users.owner.id, label: r0.label, lastSeenAt: r0.lastSeenAt });
+    });
+  }
 });

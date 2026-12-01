@@ -17,6 +17,9 @@ import type { OAuthGrant } from "../lib/types";
 import { Link } from "react-router-dom";
 import { useConnection, getConnectionState } from "../lib/offline/connection";
 import { OfflineSection } from "../components/OfflineSection";
+import { DevicesSection } from "../components/DevicesSection";
+import { FormError } from "../components/FormError";
+import { errorText } from "../lib/stepUp";
 
 export function Account() {
   const { refreshUser, logout, signingOut, endForLink, pendingLink, confirmLink, cancelLink, linkResult, clearLinkResult } = useAuth();
@@ -203,7 +206,7 @@ export function Account() {
         window.location.assign(`/cdn-cgi/access/logout?returnTo=${encodeURIComponent(returnTo)}`);
       }
     } catch (err) {
-      setEmailErr((err as Error).message);
+      setEmailErr(errorText(err));
       setLinkStarting(false);
     }
   };
@@ -214,7 +217,7 @@ export function Account() {
     try {
       await confirmLink();
     } catch (err) {
-      setEmailErr((err as Error).message);
+      setEmailErr(errorText(err));
     } finally {
       setConfirming(false);
     }
@@ -229,7 +232,7 @@ export function Account() {
       await refreshUser();
       setEmailMsg("Primary email updated");
     } catch (err) {
-      setEmailErr((err as Error).message);
+      setEmailErr(errorText(err));
     }
   };
 
@@ -241,7 +244,7 @@ export function Account() {
       setMe((prev) => prev ? { ...prev, emails: updated } : prev);
       setEmailMsg("Email removed");
     } catch (err) {
-      setEmailErr((err as Error).message);
+      setEmailErr(errorText(err));
     }
   };
 
@@ -336,7 +339,7 @@ export function Account() {
             (<span className="font-medium">{pendingLink.preview.destinationAccount.email}</span>).
             All your trips and data will be transferred to that account, and this account will be deleted.
           </p>
-          {emailErr && <p className="mb-3 text-sm text-red-600">{emailErr}</p>}
+          <FormError message={emailErr} className="mb-3 text-sm text-red-600" />
           <div className="flex gap-3">
             <button
               onClick={handleConfirmLink}
@@ -419,7 +422,7 @@ export function Account() {
           ))}
         </ul>
 
-        {emailErr && <p className="mb-3 text-sm text-red-600">{emailErr}</p>}
+        <FormError message={emailErr} className="mb-3 text-sm text-red-600" />
         {emailMsg && <p className="mb-3 text-sm text-green-600">{emailMsg}</p>}
 
         <button
@@ -509,6 +512,14 @@ export function Account() {
 
         {grantsErr && <p className="mt-3 text-sm text-red-600">{grantsErr}</p>}
         {grantsMsg && <p className="mt-3 text-sm text-green-600">{grantsMsg}</p>}
+      </section>
+
+      <section className="mb-8 rounded-lg border border-gray-200 bg-white p-5">
+        <h2 className="mb-4 text-lg font-semibold text-gray-900">Signed-in devices</h2>
+        <p className="mb-4 text-sm text-gray-500">
+          Installed copies of Trips that are signed in to your account. Signing a device out ends it immediately.
+        </p>
+        <DevicesSection load={account.listDevices} revoke={account.revokeDevice} />
       </section>
 
       <OfflineSection />

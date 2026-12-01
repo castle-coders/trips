@@ -81,6 +81,8 @@ let generation = 0;
 let exchangePromise: Promise<ExchangeResult> | null = null;
 /** Number of `endDevice()` calls that have not settled: the "ending" mark (M2). */
 let endingCount = 0;
+/** H7: set when `device_enrolled` did not read back after it was set. `enroll` then does nothing for the rest of the page. */
+let enrollDisabled = false;
 /** Every enroll(), exchange() and endDevice() of this page that has not settled (for deviceIdle). */
 const running = new Set<Promise<unknown>>();
 
@@ -354,6 +356,7 @@ async function runEnroll(stale: () => boolean, userId: string): Promise<void> {
     // Checked again inside the lock, before anything is sent (G5): a sign-out began, another window
     // enrolled, a sign-out or a back-off is pending.
     if (
+      enrollDisabled ||
       stale() ||
       isDeviceEnrolled() ||
       isDeviceEndPending() ||
@@ -392,6 +395,14 @@ async function runEnroll(stale: () => boolean, userId: string): Promise<void> {
       if (!stale() && typeof id === "string" && id === userId) {
         setDeviceUser(userId);
         setDeviceEnrolled(new Date().toISOString());
+        if (!isDeviceEnrolled()) {
+          // H7: the flag did not read back (blocked storage). The app would send every request to
+          // the Access entrance and enroll again at every start, one orphan device each time. End
+          // this one and stop enrolling in this page.
+          enrollDisabled = true;
+          await endQuietly();
+          return;
+        }
         clearDeviceEnrollAfter();
       } else {
         // The Access session changed between the start's identity and the enrollment (F9), or a sign-out began.
@@ -411,7 +422,7 @@ async function runEnroll(stale: () => boolean, userId: string): Promise<void> {
  * device is not this user's) it ends the new device itself before it returns.
  */
 export function enroll(stale: () => boolean, userId: string): Promise<void> {
-  if (!INSTALLED) return Promise.resolve();
+  if (!INSTALLED || enrollDisabled) return Promise.resolve();
   if (isDeviceEnrolled() || isDeviceEndPending() || isDeviceEnrollBlocked(new Date())) return Promise.resolve();
   const p = runEnroll(stale, userId).catch(() => undefined);
   return track(p);

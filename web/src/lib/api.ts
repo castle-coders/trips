@@ -4,6 +4,8 @@ import type {
   Itinerary,
   OAuthGrant,
   AdminOAuthGrant,
+  Device,
+  AdminDevice,
   OAuthClient,
   CreatedOAuthClient,
   CreateOAuthClientInput,
@@ -501,6 +503,11 @@ export const account = {
   listGrants: () => request<OAuthGrant[]>("/auth/me/grants", undefined, QUIET),
   revokeGrant: (grantId: string) =>
     request<void>(`/auth/me/grants/${encodeURIComponent(grantId)}`, { method: "DELETE" }),
+
+  // Signed-in devices (device sessions). Empty list when the feature is off.
+  listDevices: () => request<Device[]>("/auth/me/devices", undefined, QUIET),
+  revokeDevice: (deviceId: string) =>
+    request<void>(`/auth/me/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
 };
 
 // Users (authenticated, for pickers)
@@ -537,6 +544,11 @@ export interface InviteInfo {
 
 export const invitesApi = {
   list: (tripId: string) => request<Invite[]>(`/trips/${encodeURIComponent(tripId)}/invites`, undefined, QUIET),
+  /**
+   * The same list with the tokens (H1). The device entrance answers `list` with `token: ""`; this goes to the
+   * Access entrance and, for an installed app, needs a fresh sign-in: a refusal throws the step-up error.
+   */
+  listStepUp: (tripId: string) => request<Invite[]>(`/trips/${encodeURIComponent(tripId)}/invites`, undefined, { ...STEP_UP, quiet: true }),
   create: (tripId: string, data: { name?: string; participantId?: string }) =>
     request<Invite>(
       `/trips/${encodeURIComponent(tripId)}/invites`,
@@ -607,6 +619,9 @@ export const admin = {
       `/admin/grants/${encodeURIComponent(userId)}/${encodeURIComponent(grantId)}`,
       { method: "DELETE" }
     ),
+  listDevices: () => request<AdminDevice[]>("/admin/devices", undefined, QUIET),
+  revokeDevice: (deviceId: string) =>
+    request<void>(`/admin/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
   listOAuthClients: () => request<OAuthClient[]>("/admin/oauth-clients", undefined, QUIET),
   createOAuthClient: (data: CreateOAuthClientInput) =>
     request<CreatedOAuthClient>(

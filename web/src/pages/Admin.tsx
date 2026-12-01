@@ -22,11 +22,14 @@ import type {
 } from "../lib/types";
 import { channelLabel } from "../lib/auditText";
 import { ActivityFeed } from "../components/ActivityFeed";
+import { DevicesSection } from "../components/DevicesSection";
+import { FormError } from "../components/FormError";
+import { errorText } from "../lib/stepUp";
 
 const grantKey = (g: AdminOAuthGrant) => `${g.userId}:${g.id}`;
 
 // Audit log filter options (specs/AUDIT_TDD.md section 9.4). Values mirror api/src/schemas/audit.ts.
-const AUDIT_CHANNELS: AuditLiveChannel[] = ["web", "service_token", "mcp_stage1", "mcp_oauth", "dev"];
+const AUDIT_CHANNELS: AuditLiveChannel[] = ["web", "service_token", "mcp_stage1", "mcp_oauth", "dev", "device_session"];
 
 const AUDIT_ENTITY_TYPES: Array<{ value: AuditEntityType; label: string }> = [
   { value: "trip", label: "Trip" },
@@ -40,6 +43,7 @@ const AUDIT_ENTITY_TYPES: Array<{ value: AuditEntityType; label: string }> = [
   { value: "service_identity", label: "Service identity" },
   { value: "oauth_grant", label: "Connected app" },
   { value: "oauth_client", label: "OAuth client" },
+  { value: "device_session", label: "Device" },
 ];
 
 const AUDIT_ACTIONS: Array<{ value: AuditAction; label: string }> = [
@@ -89,6 +93,9 @@ export function Admin() {
   const [mergeDrop, setMergeDrop] = useState("");
   const [mergeMsg, setMergeMsg] = useState("");
   const [mergeErr, setMergeErr] = useState("");
+  // Errors of the user and service-identity actions (step-up refusals show a "Sign in" button).
+  const [usersErr, setUsersErr] = useState("");
+  const [identitiesErr, setIdentitiesErr] = useState("");
   const [merging, setMerging] = useState(false);
 
   // New service identity form
@@ -147,10 +154,15 @@ export function Admin() {
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    const user = await admin.createUser(newUser);
-    setUsers([...users, user]);
-    setNewUser({ email: "", name: "", password: "", role: "viewer" });
-    setShowNewUser(false);
+    setUsersErr("");
+    try {
+      const user = await admin.createUser(newUser);
+      setUsers([...users, user]);
+      setNewUser({ email: "", name: "", password: "", role: "viewer" });
+      setShowNewUser(false);
+    } catch (err) {
+      setUsersErr(errorText(err));
+    }
   };
 
   const handleDeleteUser = async (id: string) => {
@@ -158,14 +170,24 @@ export function Admin() {
     if (!window.confirm(`Are you sure you want to delete ${user?.name ?? "this user"}? This action cannot be undone.`)) {
       return;
     }
-    await admin.deleteUser(id);
-    setUsers(users.filter((u) => u.id !== id));
-    setIdentities(identities.filter((i) => i.userId !== id));
+    setUsersErr("");
+    try {
+      await admin.deleteUser(id);
+      setUsers(users.filter((u) => u.id !== id));
+      setIdentities(identities.filter((i) => i.userId !== id));
+    } catch (err) {
+      setUsersErr(errorText(err));
+    }
   };
 
   const handleRoleChange = async (id: string, role: string) => {
-    const updated = await admin.updateUser(id, { role });
-    setUsers(users.map((u) => (u.id === updated.id ? updated : u)));
+    setUsersErr("");
+    try {
+      const updated = await admin.updateUser(id, { role });
+      setUsers(users.map((u) => (u.id === updated.id ? updated : u)));
+    } catch (err) {
+      setUsersErr(errorText(err));
+    }
   };
 
   const handleMerge = async (e: React.FormEvent) => {
@@ -190,7 +212,7 @@ export function Admin() {
       const refreshed = await admin.listUsers();
       setUsers(refreshed);
     } catch (err) {
-      setMergeErr((err as Error).message);
+      setMergeErr(errorText(err));
     } finally {
       setMerging(false);
     }
@@ -198,15 +220,25 @@ export function Admin() {
 
   const handleCreateIdentity = async (e: React.FormEvent) => {
     e.preventDefault();
-    const identity = await admin.createServiceIdentity(newIdentity);
-    setIdentities([...identities, identity]);
-    setNewIdentity({ cfAccessSubject: "", commonName: "", userId: "" });
-    setShowNewIdentity(false);
+    setIdentitiesErr("");
+    try {
+      const identity = await admin.createServiceIdentity(newIdentity);
+      setIdentities([...identities, identity]);
+      setNewIdentity({ cfAccessSubject: "", commonName: "", userId: "" });
+      setShowNewIdentity(false);
+    } catch (err) {
+      setIdentitiesErr(errorText(err));
+    }
   };
 
   const handleDeleteIdentity = async (id: string) => {
-    await admin.deleteServiceIdentity(id);
-    setIdentities(identities.filter((i) => i.id !== id));
+    setIdentitiesErr("");
+    try {
+      await admin.deleteServiceIdentity(id);
+      setIdentities(identities.filter((i) => i.id !== id));
+    } catch (err) {
+      setIdentitiesErr(errorText(err));
+    }
   };
 
   const handleRevokeGrant = async (grant: AdminOAuthGrant) => {
@@ -257,7 +289,7 @@ export function Admin() {
       setNewClient({ clientName: "", redirectUris: "", tokenEndpointAuthMethod: "client_secret_basic" });
       setShowNewClient(false);
     } catch (err) {
-      setCreateClientErr(oauthErrorMessage(err));
+      setCreateClientErr(errorText(err, oauthErrorMessage));
     } finally {
       setCreatingClient(false);
     }
@@ -287,7 +319,7 @@ export function Admin() {
       setGrants((prev) => prev.filter((g) => g.clientId !== clientId));
       if (createdClient?.clientId === clientId) dismissCreatedClient();
     } catch (err) {
-      setClientsErr(oauthErrorMessage(err));
+      setClientsErr(errorText(err, oauthErrorMessage));
     } finally {
       setDeletingClientId(null);
       setConfirmDeleteClientId(null);
@@ -457,6 +489,8 @@ export function Admin() {
           </form>
         )}
 
+        <FormError message={usersErr} className="mb-3 text-sm text-red-600" />
+
         <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-gray-200 bg-gray-50">
@@ -539,7 +573,7 @@ export function Admin() {
               </select>
             </div>
           </div>
-          {mergeErr && <p className="text-sm text-red-600">{mergeErr}</p>}
+          <FormError message={mergeErr} />
           {mergeMsg && <p className="text-sm text-green-600">{mergeMsg}</p>}
           <button
             type="submit"
@@ -628,6 +662,8 @@ export function Admin() {
             </div>
           </form>
         )}
+
+        <FormError message={identitiesErr} className="mb-3 text-sm text-red-600" />
 
         <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
           <table className="w-full text-left text-sm">
@@ -764,6 +800,15 @@ export function Admin() {
         </div>
       </section>
 
+      {/* Devices (installed apps signed in) */}
+      <section className="mb-10">
+        <h2 className="mb-4 text-lg font-semibold text-gray-900">Devices</h2>
+        <p className="mb-4 text-sm text-gray-500">
+          Every installed app any user has signed in. Signing a device out ends it immediately.
+        </p>
+        <DevicesSection load={admin.listDevices} revoke={admin.revokeDevice} showUser />
+      </section>
+
       {/* OAuth clients */}
       <section className="mb-10">
         <div className="mb-4 flex items-center justify-between">
@@ -870,7 +915,7 @@ export function Admin() {
                 required
               />
             </div>
-            {createClientErr && <p className="text-sm text-red-600">{createClientErr}</p>}
+            <FormError message={createClientErr} />
             <div className="flex gap-3">
               <button
                 type="submit"
@@ -890,7 +935,7 @@ export function Admin() {
           </form>
         )}
 
-        {clientsErr && <p className="mb-3 text-sm text-red-600">{clientsErr}</p>}
+        <FormError message={clientsErr} className="mb-3 text-sm text-red-600" />
         <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-gray-200 bg-gray-50">

@@ -85,7 +85,7 @@ async function authenticateCFAccess(
   db: ReturnType<typeof getDb>,
   requestId: string | null,
   bootstrapAdminEmail?: string
-): Promise<Actor | null> {
+): Promise<{ actor: Actor; issuedAt: string | null } | null> {
   try {
     const jwks = getJWKS(teamDomain);
     const { payload } = await jwtVerify(jwt, jwks, {
@@ -111,16 +111,26 @@ async function authenticateCFAccess(
       .where(eq(serviceIdentities.cfAccessSubject, subject))
       .limit(1);
 
+    // The token's `iat` as an ISO string, or null when it is missing or not a number. Only the
+    // human path uses it: it gates device enrollment (DEVICE_SESSION_TDD 10.4b, H2).
+    const issuedAt =
+      typeof payload.iat === "number" && Number.isFinite(payload.iat)
+        ? new Date(payload.iat * 1000).toISOString()
+        : null;
+
     if (serviceRows.length) {
       return {
-        id: serviceRows[0].userId,
-        email: serviceRows[0].userEmail,
-        name: serviceRows[0].userName,
-        role: serviceRows[0].userRole,
-        channel: "service_token",
-        clientId: serviceRows[0].commonName,
-        clientName: serviceRows[0].commonName,
-        requestId,
+        actor: {
+          id: serviceRows[0].userId,
+          email: serviceRows[0].userEmail,
+          name: serviceRows[0].userName,
+          role: serviceRows[0].userRole,
+          channel: "service_token",
+          clientId: serviceRows[0].commonName,
+          clientName: serviceRows[0].commonName,
+          requestId,
+        },
+        issuedAt,
       };
     }
 
@@ -129,7 +139,7 @@ async function authenticateCFAccess(
     if (!email) return null;
 
     const user = await findUserByEmail(db, email);
-    return user ? { ...user, channel: "web", clientId: null, clientName: null, requestId } : null;
+    return user ? { actor: { ...user, channel: "web", clientId: null, clientName: null, requestId }, issuedAt } : null;
   } catch {
     return null;
   }
@@ -199,7 +209,7 @@ export const authMiddleware = createMiddleware<Env>(async (c, next) => {
 
   const cfJwt = c.req.header("Cf-Access-Jwt-Assertion") || getCookie(c, "CF_Authorization");
   if (cfJwt && c.env.CF_ACCESS_TEAM_DOMAIN && c.env.CF_ACCESS_AUDIENCE) {
-    const user = await authenticateCFAccess(
+    const authed = await authenticateCFAccess(
       cfJwt,
       c.env.CF_ACCESS_TEAM_DOMAIN,
       c.env.CF_ACCESS_AUDIENCE,
@@ -207,8 +217,11 @@ export const authMiddleware = createMiddleware<Env>(async (c, next) => {
       requestId,
       c.env.BOOTSTRAP_ADMIN_EMAIL
     );
-    if (user) {
-      c.set("user", user);
+    if (authed) {
+      c.set("user", authed.actor);
+      // Only a verified Access token sets this; a missing `iat` leaves it unset and enrollment
+      // refuses (fail closed). Service tokens cannot enroll, so they do not need it.
+      if (authed.issuedAt) c.set("accessIssuedAt", authed.issuedAt);
       return next();
     }
     console.log(`[auth] CF Access auth failed for path=${path}`);
@@ -221,6 +234,8 @@ export const authMiddleware = createMiddleware<Env>(async (c, next) => {
       const user = await authenticateDevUser(devEmail, db, requestId);
       if (user) {
         c.set("user", user);
+        // No token under the dev header: the request time, so the H2 rule never refuses.
+        c.set("accessIssuedAt", new Date().toISOString());
         return next();
       }
     }

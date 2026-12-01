@@ -53,6 +53,7 @@ const NOUNS: Record<AuditEntityType, string> = {
   service_identity: "service identity",
   oauth_grant: "connected app",
   oauth_client: "OAuth client",
+  device_session: "device",
 };
 
 const CHANNEL_LABELS: Record<AuditChannel, string> = {
@@ -61,6 +62,7 @@ const CHANNEL_LABELS: Record<AuditChannel, string> = {
   mcp_stage1: "MCP (service token)",
   mcp_oauth: "MCP (OAuth)",
   dev: "Dev",
+  device_session: "Installed app",
   backfill: "Backfill",
 };
 
@@ -421,6 +423,40 @@ function eventSubject(noun: string, label: string | null | undefined): string {
   return `${noun} ${l}`;
 }
 
+/** System endings, where the audit actor is the device's own user (DEVICE_SESSION_TDD 9). */
+const DEVICE_SYSTEM_ENDINGS: Record<string, string> = {
+  idle: "unused for too long",
+  max_age: "reached its maximum age",
+  reuse_detected: "its sign-in was used twice, which can mean it was copied",
+  limit: "too many signed-in devices",
+};
+
+/**
+ * Headlines for device events. The actor is the device's own user for every reason except
+ * `admin`, where it is the admin who ended someone's device (the owner is in the snapshot only).
+ *   create:          "Eddie Editor signed in the installed app on iPhone, Safari"
+ *   signed_out:      "Eddie Editor signed out the installed app on iPhone, Safari"
+ *   user:            "Eddie Editor signed out device iPhone, Safari from the device list"
+ *   admin:           "Ada Admin signed out device iPhone, Safari as an admin"
+ *   idle, max_age, reuse_detected, limit:
+ *                    "Eddie Editor's device iPhone, Safari was signed out: unused for too long"
+ */
+function deviceHeadline(e: AuditEvent, actor: string): string {
+  const label = e.entityLabel?.trim();
+  const named = label && label.toLowerCase() !== "device_session" ? label : null;
+  const device = named ? `device ${named}` : "a device";
+  const app = named ? `the installed app on ${named}` : "the installed app";
+  if (e.action === "create") return `${actor} signed in ${app}`;
+  if (e.action !== "revoke") return `${actor} ${VERBS[e.action] ?? e.action} ${device}`;
+  const reason = typeof e.metadata?.reason === "string" ? e.metadata.reason : "";
+  if (reason === "signed_out") return `${actor} signed out ${app}`;
+  if (reason === "user") return `${actor} signed out ${device} from the device list`;
+  if (reason === "admin") return `${actor} signed out ${device} as an admin`;
+  const why = DEVICE_SYSTEM_ENDINGS[reason];
+  const owned = named ? `${actor}'s device ${named}` : `A device of ${actor}`;
+  return why ? `${owned} was signed out: ${why}` : `${owned} was signed out`;
+}
+
 /** Headline sentence, the "via" client, and the field-level details for an event. */
 export function describeEvent(e: AuditEvent): EventDescription {
   const actor = actorDisplay(e);
@@ -446,6 +482,8 @@ export function describeEvent(e: AuditEvent): EventDescription {
     const to = formatValue(d.label, d.to, currency);
     return { headline: `${actor} changed ${field} from ${from} to ${to}`, via, details };
   }
+
+  if (e.entityType === "device_session") return { headline: deviceHeadline(e, actor), via, details };
 
   let headline = `${actor} ${VERBS[e.action] ?? e.action} ${subject}`;
   if (e.action === "create" && e.entityType === "expense" && typeof e.after?.amount === "number") {

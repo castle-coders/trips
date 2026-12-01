@@ -140,7 +140,7 @@ Any request the installed app makes with a valid session counts, and a launch wi
 | A different user signs in in a tab of the same browser | The tab ends the device along with wiping the saved trips. The installed app then enrolls as the new user. |
 | Starting an account link from the Account page (added 2026-11-30) | The device is ended, with the saved trips, before the page leaves for the link login. When the app comes back it enrolls as whichever user is then signed in. Without this the device would still belong to the first user and the link would never be offered. |
 | Sign-out pending from an earlier offline sign-out (added 2026-11-30) | At the next start with a connection the device is ended first, before the Access session is checked. That start never enrolls. |
-| "Sign out" for a device in the device list | That device is ended at once. Its next request is refused. |
+| "Sign out" for a device in the device list | That device is ended at once. Its next request is refused. *(Amended 2026-12-01, user decision.)* It cannot enroll again without an Access login made after it was ended. For a lost phone, also revoke the user's Access session in Cloudflare Zero Trust: an Access session that is still alive can be renewed by Access without a login. |
 | An admin removes the user, or two accounts are merged | Every device of the removed account ends with it. |
 | An admin changes the user's role, or a trip membership changes | Takes effect on the next request. The device stays. |
 

@@ -308,6 +308,10 @@ An Access redirect cannot be produced locally. Its classification is unit tested
 
 ## 5. API Client
 
+*Amended 2026-12-01 (device sessions, as built).* `request()` gains `mount`, `noExchange`, `fallback` and `stepUp` options. Their table is in `specs/DEVICE_SESSION_TDD.md` 10.2. The rows below still apply on both entrances, with two exceptions:
+- **A step-up call:** an Access redirect on it reports no outcome. It is a deliberate exception to "a redirect on a write reports `signin`".
+- **A gate `401` on the device entrance:** it reports nothing. The exchange and the repeat report instead.
+
 `web/src/lib/api.ts`. The hosting change introduces `ApiError` with the kinds it needs, `access_redirect` and `http`. This section is the class in full:
 
 ```ts
@@ -384,6 +388,8 @@ Under `import.meta.env.DEV` only, `localStorage.dev_force_installed === "1"` als
 Only `index.ts`, `OfflineProvider.tsx`, `auth.tsx` and `install.ts` read `INSTALLED`. Plain modules take `installed` as a parameter, so tests choose it.
 
 ### 6.2 Flags
+
+*Amended 2026-12-01 (device sessions, as built).* Five more `localStorage` keys belong to device sessions, with accessors in the same file: `device_enrolled`, `device_user`, `device_enroll_after`, `device_end_pending` and `device_exchanged_at` (`specs/DEVICE_SESSION_TDD.md` 10.1, 10.4a).
 
 `web/src/lib/offline/flags.ts` wraps five `localStorage` keys (four in the table below, and `offline_wipe_pending` from 7.5) and one `sessionStorage` key, `offline_login_attempt`. `offline_signout_pending` holds `"1"` or the time of the last trip to the logout (10.1), and `offline_auto_signin_at` holds a time or `signed_out`. Every access is in `try`/`catch`: with storage blocked, reads return the default and writes do nothing.
 
@@ -644,6 +650,13 @@ The browser events and the probe live in `OfflineProvider` (11.1), which keeps t
 
 ### 10.1 `startSession` and `endSession`
 
+*Amended 2026-12-01 (device sessions, as built).* `SessionDeps` gains an optional `device` field. With it absent, everything below is unchanged. `AuthProvider` always passes it, through `offline/sessionDeps.ts`, with `getMe` set to `account.resolveIdentity`. With it present, `specs/DEVICE_SESSION_TDD.md` 10.4 and 10.4a apply:
+- **Step 0.5** retries a device end that did not complete.
+- **Step 1** ends the device first and asks the Access entrance only.
+- **Step 4** has a tab end the shared device on a user switch, including when the store is unreadable.
+- **Step 5** enrolls an installed app.
+- **`endSession`** uses the device sign-out call as its connectivity check, in place of `getMe`. A tab whose sign-out call answers `5xx` now goes to `logout_redirect` with `device_end_pending` set. Before, a `5xx` check gave `signed_out`. When the device call gets no answer at all, the existing `getMe` check runs after it (`specs/DEVICE_SESSION_TDD.md` 10.4b H6), so a path that blocks only `/api/device/*` still reaches the Access logout.
+
 `web/src/lib/offline/session.ts` holds the decisions of FDD 5.7 as plain functions. They touch the store and the flags. They never navigate.
 
 ```ts
@@ -744,6 +757,8 @@ The check exists because `/cdn-cgi/access/logout` is not handled by the worker. 
 - **Dev mode.** The two existing `DEV_EMAIL_KEY` branches stay. Today any failed start in dev clears the dev email and shows the dev login with "is the API running" text. That stays for `no_access` and `error`, and for `offline` when `INSTALLED` is false. With `INSTALLED` true, `offline` follows the table above, so offline reading can be exercised locally (4.7).
 
 ### 10.3 Sign-out and the link flow
+
+*Amended 2026-12-01 (device sessions, as built).* `endForLink` waits for a running enrollment or exchange and ends the device after the wipe. If nothing answered, it throws and the page does not navigate. The development branch of `logout`, and a failed dev login, also end the device. "Link another email" is a step-up call (`specs/DEVICE_SESSION_TDD.md` 7.2, 10.2): in the installed app it needs a fresh Access sign-in first.
 
 ```ts
 const logout = async () => {
