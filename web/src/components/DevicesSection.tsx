@@ -75,7 +75,7 @@ export function DevicesSection({ load, revoke, showUser = false }: Props) {
               <tr>
                 {showUser && <th className={th}>User</th>}
                 <th className={th}>Device</th>
-                <th className={th}>Signed in</th>
+                <th className={`${th} hidden sm:table-cell`}>Signed in</th>
                 <th className={th}>Last active</th>
                 <th className={th}></th>
               </tr>
@@ -96,8 +96,8 @@ export function DevicesSection({ load, revoke, showUser = false }: Props) {
                       </span>
                     )}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-gray-600">{formatDateTime(d.createdAt)}</td>
-                  <td className="whitespace-nowrap px-4 py-3 text-gray-600">{formatDateTime(d.lastSeenAt)}</td>
+                  <td className="hidden px-4 py-3 text-gray-600 sm:table-cell">{formatDateTime(d.createdAt)}</td>
+                  <td className="px-4 py-3 text-gray-600">{formatDateTime(d.lastSeenAt)}</td>
                   <td className="whitespace-nowrap px-4 py-3 text-right">
                     {confirmId === d.id ? (
                       <span className="inline-flex items-center gap-2">
