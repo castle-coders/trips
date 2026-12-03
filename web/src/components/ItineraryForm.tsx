@@ -177,6 +177,8 @@ function initTravelers(initial: Itinerary | undefined): TravelerEntry[] {
 
 interface Props {
   initial?: Itinerary;
+  /** Starting values for a NEW item (e.g. another reservation on a flight already in the trip). Ignored when `initial` is set. */
+  prefill?: Itinerary;
   participants?: Participant[];
   onSave: (data: {
     type: ItineraryType;
@@ -194,12 +196,14 @@ interface Props {
   disabledNote?: string;
 }
 
-export function ItineraryForm({ initial, participants: tripParticipants, onSave, onClose, disabled = false, disabledNote }: Props) {
-  const [type, setType] = useState<ItineraryType>(initial?.type || "Flight");
-  const [status, setStatus] = useState<typeof STATUSES[number]>(initial?.status || "Pending");
+export function ItineraryForm({ initial, prefill, participants: tripParticipants, onSave, onClose, disabled = false, disabledNote }: Props) {
+  // The fields start from the item being edited, else from the prefill of a new one.
+  const seed = initial ?? prefill;
+  const [type, setType] = useState<ItineraryType>(seed?.type || "Flight");
+  const [status, setStatus] = useState<typeof STATUSES[number]>(seed?.status || "Pending");
   const [content, setContent] = useState<Record<string, string>>(
     () => {
-    const raw = (initial?.content as Record<string, string>) || {};
+    const raw = (seed?.content as Record<string, string>) || {};
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(raw)) {
       // datetime-local inputs require "YYYY-MM-DDTHH:MM" exactly — strip seconds/tz suffix
@@ -220,15 +224,15 @@ export function ItineraryForm({ initial, participants: tripParticipants, onSave,
     return out;
   });
   const [confirmationNumber, setConfirmationNumber] = useState(
-    initial?.confirmationNumber || ""
+    seed?.confirmationNumber || ""
   );
   const [totalCost, setTotalCost] = useState(
-    initial?.totalCost?.toString() || ""
+    seed?.totalCost?.toString() || ""
   );
-  const [currency, setCurrency] = useState(initial?.currency || "USD");
-  const [notes, setNotes] = useState(initial?.notes || "");
-  const [travelers, setTravelers] = useState<TravelerEntry[]>(() => initTravelers(initial));
-  const [flightLegs, setFlightLegs] = useState<FlightLegEntry[]>(() => initFlightLegs(initial));
+  const [currency, setCurrency] = useState(seed?.currency || "USD");
+  const [notes, setNotes] = useState(seed?.notes || "");
+  const [travelers, setTravelers] = useState<TravelerEntry[]>(() => initTravelers(seed));
+  const [flightLegs, setFlightLegs] = useState<FlightLegEntry[]>(() => initFlightLegs(seed));
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
