@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Itinerary } from "../lib/types";
-import { Plane, Bed, TrainFront, Car, Utensils, Bus, MapPin, Map as MapIcon, History, SquareParking, ChevronDown, ChevronUp } from "lucide-react";
+import { clusterByKey, flightLegKey } from "../lib/flightGroups";
+import { Plane, Bed, TrainFront, Car, Utensils, Bus, MapPin, Map as MapIcon, History, SquareParking, ChevronDown, ChevronUp, Plus } from "lucide-react";
 
 const getTypeIcon = (type: string) => {
   const props = { className: "w-3 h-3" };
@@ -314,11 +315,63 @@ function groupByDay(entries: TimelineEntry[]): { date: string; entries: Timeline
   return groups;
 }
 
+function TrashIcon() {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+      <path fillRule="evenodd" d="M8.75 1A2.75 2.75 0 006 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75 0 10.23 1.482l.149-.022.841 10.518A2.75 2.75 0 007.596 19h4.807a2.75 2.75 0 002.742-2.53l.841-10.52.149.023a.75.75 0 00.23-1.482A41.03 41.03 0 0014 4.193V3.75A2.75 2.75 0 0011.25 1h-2.5zM10 4c.84 0 1.673.025 2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25v.325C8.327 4.025 9.16 4 10 4zM8.58 7.72a.75.75 0 00-1.5.06l.3 7.5a.75.75 0 101.5-.06l-.3-7.5zm4.34.06a.75.75 0 10-1.5-.06l-.3 7.5a.75.75 0 101.5.06l.3-7.5z" clipRule="evenodd" />
+    </svg>
+  );
+}
+
+function travelersOf(entry: TimelineEntry): Array<Record<string, string>> {
+  const c = entry.item.content as Record<string, unknown>;
+  return (c.travelers as Array<Record<string, string>> | undefined) || [];
+}
+
+/** Traveler chips for one entry; a flight leg shows that leg's seats. */
+function TravelerChips({ entry, className = "" }: { entry: TimelineEntry; className?: string }) {
+  const travelers = travelersOf(entry);
+  if (!travelers.length) return null;
+  const c = entry.item.content as Record<string, unknown>;
+
+  let seats: Array<Record<string, string>> | undefined;
+  if (entry.item.type === "Flight" && entry.legIndex != null) {
+    const rawLegs = c.legs as Array<Record<string, unknown>> | undefined;
+    seats = rawLegs?.[entry.legIndex]?.seatAssignments as Array<Record<string, string>> | undefined;
+  } else {
+    seats = c.seatAssignments as Array<Record<string, string>> | undefined;
+  }
+  const seatMap = new Map(seats?.map((s) => [s.participantId, s.seatNumber]) || []);
+
+  return (
+    <div className={`flex flex-wrap gap-1.5 ${className}`}>
+      {travelers.map((t) => {
+        const seatNumber = seatMap.get(t.participantId);
+        const details = [t.ticketNumber, seatNumber && `Seat ${seatNumber}`, t.driverRole].filter(Boolean);
+        return (
+          <span
+            key={t.participantId}
+            className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600"
+          >
+            <span className="font-medium">{t.name}</span>
+            {details.length > 0 && (
+              <span className="text-gray-400">
+                ({details.join(", ")})
+              </span>
+            )}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 export function ItineraryTimeline({
   items,
   onEdit,
   onDelete,
   onHistory,
+  onAddReservation,
   showCost = true,
 }: {
   items: Itinerary[];
@@ -326,6 +379,8 @@ export function ItineraryTimeline({
   onDelete?: (item: Itinerary) => void;
   /** Opens the item's audit history (rendered only when provided, i.e. for Editor+). */
   onHistory?: (item: Itinerary) => void;
+  /** Starts a new reservation on the same flight as leg `legIndex` of `item` (shown on shared-flight cards). */
+  onAddReservation?: (item: Itinerary, legIndex: number) => void;
   showCost?: boolean;
 }) {
   const activeEntries = buildEntries(items.filter((i) => i.status !== "Cancelled"));
@@ -347,7 +402,136 @@ export function ItineraryTimeline({
     );
   }
 
-  const renderDayGroups = (entries: TimelineEntry[]) => (
+  // One card for a flight leg that several reservations share: the flight once, then a row per
+  // reservation. Each row is still one itinerary item, so edit, history and delete act on that item.
+  const renderSharedFlight = (cluster: TimelineEntry[]) => {
+    // Prefer a reservation that recorded the arrival, so the card shows both ends of the flight.
+    const head = cluster.find((e) => e.timeLabel.includes("→")) ?? cluster[0];
+    const sharedStatus = cluster.every((e) => e.item.status === head.item.status) ? head.item.status : null;
+    const travelerCount = new Set(cluster.flatMap((e) => travelersOf(e).map((t) => t.participantId))).size;
+    const currencies = new Set(cluster.map((e) => e.item.currency || "USD"));
+    // A total only when it is complete and in one currency.
+    const total =
+      showCost && currencies.size === 1 && cluster.every((e) => e.item.totalCost != null)
+        ? cluster.reduce((sum, e) => sum + (e.item.totalCost ?? 0), 0)
+        : null;
+    const summary = [
+      travelerCount > 0 && `${travelerCount} ${travelerCount === 1 ? "traveler" : "travelers"}`,
+      total != null && `${[...currencies][0]} ${total.toFixed(2)} total`,
+    ].filter(Boolean).join(" · ");
+
+    return (
+      <div key={`shared-${cluster[0].key}`} className="relative flex gap-4 pl-12">
+        <div className={`absolute left-3 top-1 h-5 w-5 rounded-full ${typeColors.Flight} flex items-center justify-center`}>
+          {getTypeIcon("Flight")}
+        </div>
+        <div className="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white p-3 sm:p-4">
+          <div className="mb-1 flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <span className={`rounded px-2 py-0.5 text-xs font-medium ${typeColors.Flight}`}>Flight</span>
+            {sharedStatus && (
+              <span className={`rounded px-2 py-0.5 text-xs font-medium ${statusStyles[sharedStatus]}`}>{sharedStatus}</span>
+            )}
+            <span className="ml-auto text-xs text-gray-500">{cluster.length} reservations</span>
+          </div>
+          <h4 className="font-medium text-gray-900">{head.title}</h4>
+          <p className="text-sm text-gray-500">{head.timeLabel}</p>
+
+          <div className="mt-3 divide-y divide-gray-100 border-y border-gray-200">
+            {cluster.map((entry) => {
+              const confirmation = entry.item.confirmationNumber;
+              return (
+                <div
+                  key={entry.key}
+                  className={`flex flex-wrap items-center gap-x-2 gap-y-1 py-2 ${onEdit ? "-mx-2 cursor-pointer rounded px-2 hover:bg-gray-50" : ""}`}
+                  onClick={() => onEdit?.(entry.item)}
+                >
+                  <div className="flex shrink-0 items-center gap-2 sm:min-w-28">
+                    {confirmation ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          copyConfirmation(entry.key, confirmation);
+                        }}
+                        className={`text-xs font-medium transition-colors ${copiedKey === entry.key ? "text-green-600" : "text-gray-600 hover:text-gray-900"}`}
+                        title="Click to copy confirmation number"
+                      >
+                        {copiedKey === entry.key ? "Copied!" : `#${confirmation}`}
+                      </button>
+                    ) : (
+                      <span className="text-xs text-gray-400">No confirmation #</span>
+                    )}
+                    {!sharedStatus && (
+                      <span className={`rounded px-2 py-0.5 text-xs font-medium ${statusStyles[entry.item.status]}`}>
+                        {entry.item.status}
+                      </span>
+                    )}
+                  </div>
+                  {/* Travelers take their own line on a phone, the middle of the row from sm up. */}
+                  <TravelerChips entry={entry} className="order-last basis-full sm:order-none sm:min-w-0 sm:flex-1 sm:basis-0" />
+                  <div className="ml-auto flex shrink-0 items-center gap-1">
+                    {showCost && entry.item.totalCost != null && (
+                      <span className="mr-1 text-sm font-medium text-gray-700">
+                        {entry.item.currency || "USD"} {entry.item.totalCost.toFixed(2)}
+                      </span>
+                    )}
+                    {onHistory && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onHistory(entry.item);
+                        }}
+                        className="shrink-0 rounded p-1 text-gray-300 hover:bg-gray-100 hover:text-gray-600"
+                        title="History"
+                      >
+                        <History className="h-4 w-4" />
+                      </button>
+                    )}
+                    {onDelete && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (window.confirm(confirmation ? `Delete reservation #${confirmation}?` : "Delete this reservation?")) {
+                            onDelete(entry.item);
+                          }
+                        }}
+                        className="shrink-0 rounded p-1 text-gray-300 hover:bg-red-50 hover:text-red-500"
+                        title="Delete"
+                      >
+                        <TrashIcon />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {(onAddReservation || summary) && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-gray-500">
+              {onAddReservation ? (
+                <button
+                  type="button"
+                  onClick={() => onAddReservation(head.item, head.legIndex ?? 0)}
+                  className="inline-flex items-center gap-1 font-medium text-accent hover:text-accent-hover"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add a reservation
+                </button>
+              ) : (
+                <span />
+              )}
+              {summary && <span>{summary}</span>}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderDayGroups = (entries: TimelineEntry[], mergeSharedFlights: boolean) => (
     <div className="space-y-6">
       {groupByDay(entries).map((group) => (
         <div key={group.date}>
@@ -356,7 +540,12 @@ export function ItineraryTimeline({
           </h3>
           <div className="relative space-y-4">
             <div className="absolute top-0 bottom-0 left-5 w-px bg-gray-200" />
-            {group.entries.map((entry) => {
+            {(mergeSharedFlights
+              ? clusterByKey(group.entries, (e) => (e.legIndex == null ? null : flightLegKey(e.item, e.legIndex)))
+              : group.entries.map((e) => [e])
+            ).map((cluster) => {
+        if (cluster.length > 1) return renderSharedFlight(cluster);
+        const entry = cluster[0];
         const colorKey = entry.displayType;
         const badgeLabel = entry.displayType.startsWith("Lodging")
           ? "Lodging"
@@ -425,9 +614,7 @@ export function ItineraryTimeline({
                     className="ml-auto shrink-0 rounded p-1 text-gray-300 hover:bg-red-50 hover:text-red-500"
                     title="Delete"
                   >
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
-                      <path fillRule="evenodd" d="M8.75 1A2.75 2.75 0 006 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75 0 10.23 1.482l.149-.022.841 10.518A2.75 2.75 0 007.596 19h4.807a2.75 2.75 0 002.742-2.53l.841-10.52.149.023a.75.75 0 00.23-1.482A41.03 41.03 0 0014 4.193V3.75A2.75 2.75 0 0011.25 1h-2.5zM10 4c.84 0 1.673.025 2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25v.325C8.327 4.025 9.16 4 10 4zM8.58 7.72a.75.75 0 00-1.5.06l.3 7.5a.75.75 0 101.5-.06l-.3-7.5zm4.34.06a.75.75 0 10-1.5-.06l-.3 7.5a.75.75 0 101.5.06l.3-7.5z" clipRule="evenodd" />
-                    </svg>
+                    <TrashIcon />
                   </button>
                 )}
               </div>
@@ -466,46 +653,7 @@ export function ItineraryTimeline({
                   {entry.item.totalCost.toFixed(2)}
                 </p>
               )}
-              {/* Travelers */}
-              {(() => {
-                const c = entry.item.content as Record<string, unknown>;
-                const travelers = c.travelers as Array<Record<string, string>> | undefined;
-                if (!travelers?.length) return null;
-
-                // Get seat assignments for this specific leg
-                let seatMap: Map<string, string>;
-                if (entry.item.type === "Flight" && entry.legIndex != null) {
-                  const rawLegs = c.legs as Array<Record<string, unknown>> | undefined;
-                  const leg = rawLegs?.[entry.legIndex];
-                  const seats = leg?.seatAssignments as Array<Record<string, string>> | undefined;
-                  seatMap = new Map(seats?.map((s) => [s.participantId, s.seatNumber]) || []);
-                } else {
-                  const seats = c.seatAssignments as Array<Record<string, string>> | undefined;
-                  seatMap = new Map(seats?.map((s) => [s.participantId, s.seatNumber]) || []);
-                }
-
-                return (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {travelers.map((t) => {
-                      const seatNumber = seatMap.get(t.participantId);
-                      const details = [t.ticketNumber, seatNumber && `Seat ${seatNumber}`, t.driverRole].filter(Boolean);
-                      return (
-                        <span
-                          key={t.participantId}
-                          className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600"
-                        >
-                          <span className="font-medium">{t.name}</span>
-                          {details.length > 0 && (
-                            <span className="text-gray-400">
-                              ({details.join(", ")})
-                            </span>
-                          )}
-                        </span>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
+              <TravelerChips entry={entry} className="mt-2" />
             </div>
           </div>
         );
@@ -519,7 +667,7 @@ export function ItineraryTimeline({
   return (
     <div>
       {activeEntries.length ? (
-        renderDayGroups(activeEntries)
+        renderDayGroups(activeEntries, true)
       ) : (
         <p className="py-8 text-center text-sm text-gray-400">
           No active itinerary items.
@@ -538,7 +686,7 @@ export function ItineraryTimeline({
             {showCancelled ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </button>
           {showCancelled && (
-            <div className="mt-4 opacity-75">{renderDayGroups(cancelledEntries)}</div>
+            <div className="mt-4 opacity-75">{renderDayGroups(cancelledEntries, false)}</div>
           )}
         </div>
       )}

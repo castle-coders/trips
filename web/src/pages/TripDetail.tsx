@@ -31,6 +31,7 @@ import { errorText } from "../lib/stepUp";
 import { ItineraryTimeline } from "../components/ItineraryTimeline";
 import { EditTripModal } from "../components/EditTripModal";
 import { ItineraryForm } from "../components/ItineraryForm";
+import { reservationPrefill } from "../lib/flightGroups";
 import { ActivityFeed } from "../components/ActivityFeed";
 import { HistoryModal } from "../components/HistoryModal";
 
@@ -128,6 +129,8 @@ export function TripDetail() {
   const [editingTrip, setEditingTrip] = useState(false);
   const [editingItem, setEditingItem] = useState<Itinerary | null>(null);
   const [addingItem, setAddingItem] = useState(false);
+  // Seeds the add form with a flight already in the trip ("Add a reservation" on a shared-flight card).
+  const [addPrefill, setAddPrefill] = useState<Itinerary | null>(null);
 
   const [showParticipants, setShowParticipants] = useState(false);
 
@@ -330,6 +333,7 @@ export function TripDetail() {
       const closeForms = () => {
         setEditingTrip(false);
         setAddingItem(false);
+        setAddPrefill(null);
         setEditingItem(null);
         setShowInvite(false);
         setInviteSuccess("");
@@ -598,6 +602,7 @@ export function TripDetail() {
     if (!mayEdit) {
       setEditingTrip(false);
       setAddingItem(false);
+      setAddPrefill(null);
       setEditingItem(null);
     }
     if (!mayManageParticipants) {
@@ -1133,6 +1138,10 @@ export function TripDetail() {
           setItems(items.filter((i) => i.id !== item.id));
         } : undefined}
         onHistory={canViewHistory ? (item) => setHistoryTarget({ entityType: "itinerary", id: item.id, title: `History: ${itineraryLabel(item)}` }) : undefined}
+        onAddReservation={canEdit ? (item, legIndex) => {
+          setAddPrefill(reservationPrefill(item, legIndex));
+          setAddingItem(true);
+        } : undefined}
         showCost={user?.role === "admin" || tripRole === "Owner" || tripRole === "Editor"}
       />
 
@@ -1220,10 +1229,12 @@ export function TripDetail() {
           disabled={readOnly}
           disabledNote={disabledNote}
           initial={editingItem || undefined}
+          prefill={addPrefill || undefined}
           participants={participants}
           onSave={handleSaveItem}
           onClose={() => {
             setAddingItem(false);
+            setAddPrefill(null);
             setEditingItem(null);
           }}
         />
