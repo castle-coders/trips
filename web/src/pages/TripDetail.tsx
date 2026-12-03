@@ -31,7 +31,7 @@ import { errorText } from "../lib/stepUp";
 import { ItineraryTimeline } from "../components/ItineraryTimeline";
 import { EditTripModal } from "../components/EditTripModal";
 import { ItineraryForm } from "../components/ItineraryForm";
-import { reservationPrefill } from "../lib/flightGroups";
+import { reservationPrefill } from "../lib/sharedReservations";
 import { ActivityFeed } from "../components/ActivityFeed";
 import { HistoryModal } from "../components/HistoryModal";
 
@@ -129,7 +129,7 @@ export function TripDetail() {
   const [editingTrip, setEditingTrip] = useState(false);
   const [editingItem, setEditingItem] = useState<Itinerary | null>(null);
   const [addingItem, setAddingItem] = useState(false);
-  // Seeds the add form with a flight already in the trip ("Add a reservation" on a shared-flight card).
+  // Seeds the add form with a flight, stay or tour already in the trip ("Add a reservation" on a shared card).
   const [addPrefill, setAddPrefill] = useState<Itinerary | null>(null);
 
   const [showParticipants, setShowParticipants] = useState(false);

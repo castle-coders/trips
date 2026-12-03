@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Itinerary } from "../lib/types";
-import { clusterByKey, flightLegKey } from "../lib/flightGroups";
+import { clusterByKey, sharedEntryKey } from "../lib/sharedReservations";
 import { Plane, Bed, TrainFront, Car, Utensils, Bus, MapPin, Map as MapIcon, History, SquareParking, ChevronDown, ChevronUp, Plus } from "lucide-react";
 
 const getTypeIcon = (type: string) => {
@@ -323,6 +323,35 @@ function TrashIcon() {
   );
 }
 
+/** The address line a card shows under its times, for the types that have one. */
+function addressOf(item: Itinerary): string | undefined {
+  const c = item.content as Record<string, unknown>;
+  const address =
+    item.type === "Lodging" || item.type === "Restaurant" || item.type === "Parking"
+      ? c.address
+      : item.type === "Activity"
+      ? c.location
+      : undefined;
+  return typeof address === "string" && address ? address : undefined;
+}
+
+function AddressLine({ address }: { address: string }) {
+  return (
+    <p className="mt-0.5 flex items-center gap-1 text-sm text-gray-500">
+      <MapPin className="h-3 w-3 shrink-0" />
+      <a
+        href={`https://maps.google.com/maps?q=${encodeURIComponent(address)}`}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(e) => e.stopPropagation()}
+        className="hover:underline"
+      >
+        {address}
+      </a>
+    </p>
+  );
+}
+
 function travelersOf(entry: TimelineEntry): Array<Record<string, string>> {
   const c = entry.item.content as Record<string, unknown>;
   return (c.travelers as Array<Record<string, string>> | undefined) || [];
@@ -379,8 +408,8 @@ export function ItineraryTimeline({
   onDelete?: (item: Itinerary) => void;
   /** Opens the item's audit history (rendered only when provided, i.e. for Editor+). */
   onHistory?: (item: Itinerary) => void;
-  /** Starts a new reservation on the same flight as leg `legIndex` of `item` (shown on shared-flight cards). */
-  onAddReservation?: (item: Itinerary, legIndex: number) => void;
+  /** Starts a new reservation for the same thing as `item` (for a flight, as its leg `legIndex`). Shown on shared cards. */
+  onAddReservation?: (item: Itinerary, legIndex?: number) => void;
   showCost?: boolean;
 }) {
   const activeEntries = buildEntries(items.filter((i) => i.status !== "Cancelled"));
@@ -402,13 +431,20 @@ export function ItineraryTimeline({
     );
   }
 
-  // One card for a flight leg that several reservations share: the flight once, then a row per
-  // reservation. Each row is still one itinerary item, so edit, history and delete act on that item.
-  const renderSharedFlight = (cluster: TimelineEntry[]) => {
-    // Prefer a reservation that recorded the arrival, so the card shows both ends of the flight.
+  // One card for a flight leg, train, hotel check-in or check-out, or activity that several
+  // reservations share: the shared details once, then a row per reservation. Each row is still one
+  // itinerary item, so edit, history and delete act on that item.
+  const renderShared = (cluster: TimelineEntry[]) => {
+    // Prefer a reservation that recorded the arrival, so the card shows both ends of the journey.
     const head = cluster.find((e) => e.timeLabel.includes("→")) ?? cluster[0];
+    const colorKey = head.displayType;
+    const badgeLabel = colorKey.startsWith("Lodging") ? "Lodging" : colorKey;
+    const address = cluster.map((e) => addressOf(e.item)).find(Boolean);
     const sharedStatus = cluster.every((e) => e.item.status === head.item.status) ? head.item.status : null;
-    const travelerCount = new Set(cluster.flatMap((e) => travelersOf(e).map((t) => t.participantId))).size;
+    // A traveler count only when every reservation names its travelers.
+    const travelerCount = cluster.every((e) => travelersOf(e).length > 0)
+      ? new Set(cluster.flatMap((e) => travelersOf(e).map((t) => t.participantId))).size
+      : 0;
     const currencies = new Set(cluster.map((e) => e.item.currency || "USD"));
     // A total only when it is complete and in one currency.
     const total =
@@ -422,12 +458,12 @@ export function ItineraryTimeline({
 
     return (
       <div key={`shared-${cluster[0].key}`} className="relative flex gap-4 pl-12">
-        <div className={`absolute left-3 top-1 h-5 w-5 rounded-full ${typeColors.Flight} flex items-center justify-center`}>
-          {getTypeIcon("Flight")}
+        <div className={`absolute left-3 top-1 h-5 w-5 rounded-full ${typeColors[colorKey]} flex items-center justify-center`}>
+          {getTypeIcon(colorKey)}
         </div>
         <div className="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white p-3 sm:p-4">
           <div className="mb-1 flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <span className={`rounded px-2 py-0.5 text-xs font-medium ${typeColors.Flight}`}>Flight</span>
+            <span className={`rounded px-2 py-0.5 text-xs font-medium ${typeColors[colorKey]}`}>{badgeLabel}</span>
             {sharedStatus && (
               <span className={`rounded px-2 py-0.5 text-xs font-medium ${statusStyles[sharedStatus]}`}>{sharedStatus}</span>
             )}
@@ -435,10 +471,17 @@ export function ItineraryTimeline({
           </div>
           <h4 className="font-medium text-gray-900">{head.title}</h4>
           <p className="text-sm text-gray-500">{head.timeLabel}</p>
+          {head.secondaryTimeLabel && <p className="text-sm text-gray-500">{head.secondaryTimeLabel}</p>}
+          {address && <AddressLine address={address} />}
 
           <div className="mt-3 divide-y divide-gray-100 border-y border-gray-200">
             {cluster.map((entry) => {
               const confirmation = entry.item.confirmationNumber;
+              const c = entry.item.content as Record<string, unknown>;
+              const roomType = entry.item.type === "Lodging" && typeof c.roomType === "string" ? c.roomType : "";
+              // A lodging booking may give a head count without naming who stays.
+              const guests = entry.item.type === "Lodging" && !travelersOf(entry).length ? Number(c.numberOfGuests) || 0 : 0;
+              const middle = "order-last basis-full sm:order-none sm:min-w-0 sm:flex-1 sm:basis-0";
               return (
                 <div
                   key={entry.key}
@@ -446,6 +489,7 @@ export function ItineraryTimeline({
                   onClick={() => onEdit?.(entry.item)}
                 >
                   <div className="flex shrink-0 items-center gap-2 sm:min-w-28">
+                    <div className="flex flex-col items-start gap-0.5">
                     {confirmation ? (
                       <button
                         type="button"
@@ -461,6 +505,8 @@ export function ItineraryTimeline({
                     ) : (
                       <span className="text-xs text-gray-400">No confirmation #</span>
                     )}
+                    {roomType && <span className="text-xs text-gray-500">{roomType}</span>}
+                    </div>
                     {!sharedStatus && (
                       <span className={`rounded px-2 py-0.5 text-xs font-medium ${statusStyles[entry.item.status]}`}>
                         {entry.item.status}
@@ -468,7 +514,13 @@ export function ItineraryTimeline({
                     )}
                   </div>
                   {/* Travelers take their own line on a phone, the middle of the row from sm up. */}
-                  <TravelerChips entry={entry} className="order-last basis-full sm:order-none sm:min-w-0 sm:flex-1 sm:basis-0" />
+                  {guests > 0 ? (
+                    <span className={`text-xs font-medium text-gray-600 ${middle}`}>
+                      {guests} {guests === 1 ? "guest" : "guests"}
+                    </span>
+                  ) : (
+                    <TravelerChips entry={entry} className={middle} />
+                  )}
                   <div className="ml-auto flex shrink-0 items-center gap-1">
                     {showCost && entry.item.totalCost != null && (
                       <span className="mr-1 text-sm font-medium text-gray-700">
@@ -514,7 +566,7 @@ export function ItineraryTimeline({
               {onAddReservation ? (
                 <button
                   type="button"
-                  onClick={() => onAddReservation(head.item, head.legIndex ?? 0)}
+                  onClick={() => onAddReservation(head.item, head.legIndex)}
                   className="inline-flex items-center gap-1 font-medium text-accent hover:text-accent-hover"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -541,10 +593,16 @@ export function ItineraryTimeline({
           <div className="relative space-y-4">
             <div className="absolute top-0 bottom-0 left-5 w-px bg-gray-200" />
             {(mergeSharedFlights
-              ? clusterByKey(group.entries, (e) => (e.legIndex == null ? null : flightLegKey(e.item, e.legIndex)))
+              ? clusterByKey(group.entries, (e) =>
+                  sharedEntryKey(e.item, {
+                    displayType: e.displayType,
+                    legIndex: e.legIndex,
+                    timeLabels: [e.timeLabel, e.secondaryTimeLabel ?? ""],
+                  })
+                )
               : group.entries.map((e) => [e])
             ).map((cluster) => {
-        if (cluster.length > 1) return renderSharedFlight(cluster);
+        if (cluster.length > 1) return renderShared(cluster);
         const entry = cluster[0];
         const colorKey = entry.displayType;
         const badgeLabel = entry.displayType.startsWith("Lodging")
@@ -624,28 +682,8 @@ export function ItineraryTimeline({
                 <p className="text-sm text-gray-500">{entry.secondaryTimeLabel}</p>
               )}
               {(() => {
-                const c = entry.item.content as Record<string, unknown>;
-                const address =
-                  (entry.item.type === "Lodging" || entry.item.type === "Restaurant" || entry.item.type === "Parking")
-                    ? (c.address as string | undefined)
-                    : entry.item.type === "Activity"
-                    ? (c.location as string | undefined)
-                    : undefined;
-                if (!address) return null;
-                return (
-                  <p className="mt-0.5 flex items-center gap-1 text-sm text-gray-500">
-                    <MapPin className="h-3 w-3 shrink-0" />
-                    <a
-                      href={`https://maps.google.com/maps?q=${encodeURIComponent(address)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="hover:underline"
-                    >
-                      {address}
-                    </a>
-                  </p>
-                );
+                const address = addressOf(entry.item);
+                return address ? <AddressLine address={address} /> : null;
               })()}
               {showCost && entry.item.totalCost != null && (
                 <p className="mt-1 text-sm font-medium text-gray-700">
