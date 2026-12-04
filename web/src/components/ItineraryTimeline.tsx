@@ -376,7 +376,8 @@ function TravelerChips({ entry, className = "" }: { entry: TimelineEntry; classN
     <div className={`flex flex-wrap gap-1.5 ${className}`}>
       {travelers.map((t) => {
         const seatNumber = seatMap.get(t.participantId);
-        const details = [t.ticketNumber, seatNumber && `Seat ${seatNumber}`, t.driverRole].filter(Boolean);
+        // Ticket numbers stay out of the timeline; they are in the item's edit form.
+        const details = [seatNumber && `Seat ${seatNumber}`, t.driverRole].filter(Boolean);
         return (
           <span
             key={t.participantId}
