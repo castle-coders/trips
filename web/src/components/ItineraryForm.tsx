@@ -15,7 +15,7 @@ const TYPES: ItineraryType[] = [
 const STATUSES = ["Confirmed", "Pending", "Cancelled"] as const;
 
 // Fields for each type's content
-const typeFields: Record<ItineraryType, { key: string; label: string; type?: string; required?: boolean }[]> = {
+const typeFields: Record<ItineraryType, { key: string; label: string; type?: string; required?: boolean; maxLength?: number; placeholder?: string }[]> = {
   Flight: [
     { key: "airline", label: "Airline", required: true },
     { key: "flightNumber", label: "Flight Number", required: true },
@@ -34,6 +34,8 @@ const typeFields: Record<ItineraryType, { key: string; label: string; type?: str
     { key: "arrivalDateTime", label: "Planned Arrival", type: "datetime-local" },
     { key: "departureDateTime", label: "Planned Departure", type: "datetime-local" },
     { key: "roomType", label: "Room Type" },
+    // Shown in the timeline in place of a long room type. The API rejects more than 20 characters.
+    { key: "roomTypeShort", label: "Room Type (short name)", maxLength: 20, placeholder: "e.g. 1br Suite, for a long room type" },
     { key: "boardBasis", label: "Board Basis" },
     { key: "numberOfGuests", label: "Number of Guests", type: "number" },
   ],
@@ -516,6 +518,8 @@ export function ItineraryForm({ initial, prefill, participants: tripParticipants
                     }
                     required={f.required}
                     min={f.type === "number" ? 1 : undefined}
+                    maxLength={f.maxLength}
+                    placeholder={f.placeholder}
                   />
                 )}
               </label>

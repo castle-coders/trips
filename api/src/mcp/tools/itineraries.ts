@@ -6,6 +6,7 @@ import { ServiceError } from "../../services/errors";
 import {
   ITINERARY_TYPES,
   contentSchemaByType,
+  ROOM_TYPE_SHORT_MAX,
   CreateItinerarySchema,
   UpdateItinerarySchema,
 } from "../../schemas/itinerary";
@@ -51,7 +52,10 @@ function contentFieldsDescription(): string {
 const CONTENT_DESCRIPTION =
   "Type-specific details as a JSON object, validated against `type`. A trailing ? marks an optional field. " +
   "Times are wall-clock ISO strings without offset (e.g. 2026-05-01T14:30) with an optional IANA zone in the matching *Tz field. " +
-  "participantId values come from get_trip. Fields per type (generated from the server schemas): " +
+  "participantId values come from get_trip. " +
+  `Lodging: put the room's full name in roomType; when that is longer than ${ROOM_TYPE_SHORT_MAX} characters, also set roomTypeShort ` +
+  `to a summary of at most ${ROOM_TYPE_SHORT_MAX} characters (e.g. "1br Suite"), which is what lists show. ` +
+  "Fields per type (generated from the server schemas): " +
   contentFieldsDescription();
 
 // --- field schemas, derived from the REST schemas so MCP and REST validation cannot drift ---

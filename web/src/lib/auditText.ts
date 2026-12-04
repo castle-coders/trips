@@ -137,6 +137,7 @@ const LEAF_LABELS: Record<string, string> = {
   departureDateTime: "departure time",
   departureDateTimeTz: "departure time zone",
   roomType: "room type",
+  roomTypeShort: "short room type",
   boardBasis: "board basis",
   numberOfGuests: "guests",
   // rail

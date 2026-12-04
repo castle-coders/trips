@@ -127,7 +127,7 @@ export function clusterByKey<T>(entries: T[], keyOf: (entry: T) => string | null
 }
 
 /** Content that belongs to one booking rather than to the flight, train, stay or tour itself. */
-const BOOKING_KEYS = ["travelers", "seatAssignments", "roomType", "boardBasis", "numberOfGuests"];
+const BOOKING_KEYS = ["travelers", "seatAssignments", "roomType", "roomTypeShort", "boardBasis", "numberOfGuests"];
 
 /**
  * A starting point for a new reservation for the same thing as `source` (for a flight, as its leg

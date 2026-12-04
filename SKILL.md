@@ -223,7 +223,8 @@ DELETE /trips/:tripId/itineraries/:itineraryId       — Delete itinerary
   "arrivalDateTimeTz": "Asia/Tokyo",
   "departureDateTime": "2026-04-18T09:00:00",
   "departureDateTimeTz": "Asia/Tokyo",
-  "roomType": "Deluxe King",
+  "roomType": "Malia Ocean Suite, 1 Bedroom Suite, 1 King, Sofa bed, Oceanfront",
+  "roomTypeShort": "1br Suite",
   "boardBasis": "Breakfast included",
   "numberOfGuests": 2,
   "travelers": [
@@ -231,6 +232,8 @@ DELETE /trips/:tripId/itineraries/:itineraryId       — Delete itinerary
   ]
 }
 ```
+
+`roomType` holds the room's full name. When it is longer than 20 characters, also set `roomTypeShort` to a summary of at most 20 characters (e.g. `"1br Suite"`); the trip timeline shows the short name and keeps the full one on hover. Leave `roomTypeShort` out when the full name is already short.
 
 **Rail:**
 ```json
