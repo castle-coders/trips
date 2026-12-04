@@ -35,6 +35,9 @@ const FlightContent = z
   })
   .openapi("FlightContent");
 
+/** Longest short room name; a `roomType` longer than this should come with a `roomTypeShort`. */
+export const ROOM_TYPE_SHORT_MAX = 20;
+
 const LodgingContent = z
   .object({
     propertyName: z.string(),
@@ -50,6 +53,8 @@ const LodgingContent = z
     departureDateTime: z.string().optional(),
     departureDateTimeTz: z.string().optional(),
     roomType: z.string().optional(),
+    // A short label for lists, for when the full room name is long ("1br Suite").
+    roomTypeShort: z.string().max(ROOM_TYPE_SHORT_MAX).optional(),
     boardBasis: z.string().optional(),
     numberOfGuests: z.number().int().positive().optional(),
     travelers: z.array(TravelerRef.omit({ ticketNumber: true })).optional(),

@@ -478,7 +478,11 @@ export function ItineraryTimeline({
             {cluster.map((entry) => {
               const confirmation = entry.item.confirmationNumber;
               const c = entry.item.content as Record<string, unknown>;
-              const roomType = entry.item.type === "Lodging" && typeof c.roomType === "string" ? c.roomType : "";
+              // The short name when the booking has one; either way a long name is cut with an ellipsis
+              // and the full room type stays on hover.
+              const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+              const fullRoomType = entry.item.type === "Lodging" ? str(c.roomType) : "";
+              const roomType = entry.item.type === "Lodging" ? str(c.roomTypeShort) || fullRoomType : "";
               // A lodging booking may give a head count without naming who stays.
               const guests = entry.item.type === "Lodging" && !travelersOf(entry).length ? Number(c.numberOfGuests) || 0 : 0;
               const middle = "order-last basis-full sm:order-none sm:min-w-0 sm:flex-1 sm:basis-0";
@@ -505,7 +509,11 @@ export function ItineraryTimeline({
                     ) : (
                       <span className="text-xs text-gray-400">No confirmation #</span>
                     )}
-                    {roomType && <span className="text-xs text-gray-500">{roomType}</span>}
+                    {roomType && (
+                      <span className="max-w-28 truncate text-xs text-gray-500" title={fullRoomType || roomType}>
+                        {roomType}
+                      </span>
+                    )}
                     </div>
                     {!sharedStatus && (
                       <span className={`rounded px-2 py-0.5 text-xs font-medium ${statusStyles[entry.item.status]}`}>
